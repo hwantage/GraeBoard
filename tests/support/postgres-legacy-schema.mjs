@@ -14,7 +14,13 @@ const legacyKey = (entity, key) =>
   entity === "document" && LEGACY_SCOPE[key[0]]
     ? [LEGACY_SCOPE[key[0]], ...key.slice(1)]
     : key;
+export async function revertTeamToV4(pool) {
+  await pool.query(
+    "ALTER TABLE graeboard.sync_conflicts DROP COLUMN IF EXISTS body_state; DELETE FROM graeboard.schema_migrations WHERE version=5",
+  );
+}
 export async function revertTeamToV3(pool) {
+  await revertTeamToV4(pool);
   await pool.query(`DROP TRIGGER IF EXISTS invalidate_conflict_summary ON graeboard.sync_conflicts;
 DROP TRIGGER IF EXISTS invalidate_outbox_summary ON graeboard.sync_outbox;
 DROP FUNCTION IF EXISTS graeboard.invalidate_conflict_summary();

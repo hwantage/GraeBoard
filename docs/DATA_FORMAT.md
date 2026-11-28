@@ -16,16 +16,16 @@ SheetClone 일회성 변환 명령은 최신 앱이 아닌 **고정 전체 커�
 
 | 구분               | 현재 저장소 기준                             | 확인 위치와 의미                                                                                                 |
 | ------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| SQLite DB 형식     | v35                                          | `server/db.mjs`의 `SCHEMA_VERSION` 및 DB의 `PRAGMA user_version`                                                 |
+| SQLite DB 형식     | v36                                          | `server/db.mjs`의 `SCHEMA_VERSION` 및 DB의 `PRAGMA user_version`                                                 |
 | JSON 상세 보관 형식 | v7                                           | 반출 JSON의 `schemaVersion`; DB 버전과 별개. v6 파일은 `npm run cutover:sheet-clone -- export`로 변환            |
-| DB 백업 복구       | v29~v35 백업, 기존 버전 유지                 | `scripts/transfer/restore.mjs`의 버전·무결성·참조 이미지 검사                                                             |
+| DB 백업 복구       | v29~v36 백업, 기존 버전 유지                 | `scripts/transfer/restore.mjs`의 버전·무결성·참조 이미지 검사                                                             |
 | 기존 DB 업그레이드 | 명시적 v29 → … → v33 → v34 일회성 전환       | 모든 서버를 멈추고 `npm run cutover:sheet-clone`([운영 안내](OPERATIONS.md#사본-명칭sheetclone-일괄-전환))       |
-| v34 → v35          | 추가만 하는 명시적 migration                 | 서버를 멈추고 `npm run migrate -- --engine sqlite --database …`([운영 안내](OPERATIONS.md#캘린더-시각알림-도입sqlite-v35)) |
-| 외부 PostgreSQL    | 팀별 site v3 + team v4, 한 프로젝트          | `graeboard_site`/`graeboard`, 팀 UUID·checksum 검사. 기존 분리형 control v2/team v4 지원, team v1·v2는 전환 도구 |
-| 동기화 프로토콜    | 3(사본 한 레코드)·4(사본 행·셀 분할)         | C의 `protocol`/`[]` 표식. 1·2는 사본 명칭 전환 전 형식이며 이 런타임은 읽지 않음                                 |
-| 논리 이관 묶음     | `graeboard-team-transfer` v2                 | `shared/transfer/logical-format.mjs`. v1 묶음은 기록한 릴리스로 격리 DB에 복원한 뒤 전환 도구로 변환                      |
+| v34·v35 → v36      | 추가만 하는 명시적 migration                 | 서버를 멈추고 `npm run migrate -- --engine sqlite --database …`([운영 안내](OPERATIONS.md#해결된-충돌-원문-삭제-전환)) |
+| 외부 PostgreSQL    | 팀별 site v3 + team v5, 한 프로젝트          | `graeboard_site`/`graeboard`, 팀 UUID·checksum 검사. 기존 분리형 control v2/team v5 지원, team v1·v2는 전환 도구 |
+| 동기화 프로토콜    | 3·4·5(사본 행 단위)·6(해결 원문 삭제)         | C의 `protocol`/`[]` 표식. 1·2는 사본 명칭 전환 전 형식이며 이 런타임은 읽지 않음                                 |
+| 논리 이관 묶음     | `graeboard-team-transfer` v2·v3              | `shared/transfer/logical-format.mjs`. v1 묶음은 기록한 릴리스로 격리 DB에 복원한 뒤 전환 도구로 변환                      |
 
-실제 운영 DB 버전과 배포 커밋은 배포 전에 읽기 전용으로 확인합니다. 저장소 버전과 같다고 추정하지 않습니다. 서버 시작은 v35 checksum 이력을 확인하고, 사용자 테이블이 없는 빈 DB만 신규 초기화합니다. v29~v34는 명시적 migration(v29~v33은 전환 도구, v34는 `npm run migrate`)을 안내하고 중단하며 다른 이전/미래 버전은 거부합니다. 버전 0에 기존 테이블이 있으면 신규 설치로 간주하지 않습니다.
+실제 운영 DB 버전과 배포 커밋은 배포 전에 읽기 전용으로 확인합니다. 저장소 버전과 같다고 추정하지 않습니다. 서버 시작은 v36 checksum 이력을 확인하고, 사용자 테이블이 없는 빈 DB만 신규 초기화합니다. v29~v35는 명시적 migration(v29~v33은 전환 도구, v34·v35는 `npm run migrate`)을 안내하고 중단하며 다른 이전/미래 버전은 거부합니다. 버전 0에 기존 테이블이 있으면 신규 설치로 간주하지 않습니다.
 
 백업 복구는 없는 대상 DB 경로에 같은 버전의 자료를 복원하며 DB를 자동 업그레이드하지 않습니다. 복구 시 세션과 접속 토큰을 지우고, v30 이상 동기화 연결은 새 writer epoch와 `recovery` 상태로 시작하여 자동 발신을 막습니다. v29·v30·v31·v32·v33 복구본은 원본을 보존한 뒤 명시적 v34 migration을 수행합니다.
 
@@ -35,7 +35,7 @@ PostgreSQL team v4는 `sync_conflict_summaries`·`sync_outbox_summaries`에 목�
 
 ## 저장 규칙 요약
 
-단계별 동기화 설정은 DB 버전·스키마·프로필 JSON·토큰 암호화·백업 형식을 변경하지 않습니다. 내부 시스템 관리자 전용 `GET /api/admin/teams/:id/external-db-sql`은 `{sql}`로 신규 외부 PostgreSQL 초기화 스크립트를 돌려줍니다. `npm run migrate -- --scope site --initialize`의 빈 DB 경로와 같은 migration SQL·순서·checksum(site 1·2·3, team 1·2·3·4)을 `BEGIN…COMMIT` 한 번으로 묶고, 두 스키마에 테이블이 있으면 거절하며, 앱 외 역할의 권한을 회수합니다. 스키마·저장 형식은 바꾸지 않습니다. `GET/PUT /api/admin/teams/:id/sync-setup`은 기존 `.env` 설정의 안전한 팀별 조회·추가를 제공합니다. PUT은 파일 revision을 비교하고 기존 연결 신원·다른 팀 프로필을 보존합니다. 설치 식별자를 이미 읽은 서버는 저장한 프로필을 실행 중 프로필 목록에 바로 적용하고, 서버가 식별자 없이 시작된 최초 설치에서만 재시작 필요를 반환합니다. 연결 이력이 없는 프로필의 저장소 수정도 같은 API로 처리하며 프로필 ID·외부 설치 UUID를 유지합니다. 응답에는 내부/외부 설치 ID·프로필 ID·저장소·등록 여부와 사용 중인 토큰의 앞부분(`tokenPreview`: GitHub 공통 접두어 뒤 10자, 토큰 길이의 절반 이하)만 포함하고 키·토큰 전체는 포함하지 않습니다. 앞부분은 저장 형식을 바꾸지 않고 조회 시 기존 암호문(없으면 `tokenEnv` 환경 변수)에서 계산합니다.
+단계별 동기화 설정은 DB 버전·스키마·프로필 JSON·토큰 암호화·백업 형식을 변경하지 않습니다. 내부 시스템 관리자 전용 `GET /api/admin/teams/:id/external-db-sql`은 `{sql}`로 신규 외부 PostgreSQL 초기화 스크립트를 돌려줍니다. `npm run migrate -- --scope site --initialize`의 빈 DB 경로와 같은 migration SQL·순서·checksum(site 1·2·3, team 1·2·3·4·5)을 `BEGIN…COMMIT` 한 번으로 묶고, 두 스키마에 테이블이 있으면 거절하며, 앱 외 역할의 권한을 회수합니다. 스키마·저장 형식은 바꾸지 않습니다. `GET/PUT /api/admin/teams/:id/sync-setup`은 기존 `.env` 설정의 안전한 팀별 조회·추가를 제공합니다. PUT은 파일 revision을 비교하고 기존 연결 신원·다른 팀 프로필을 보존합니다. 설치 식별자를 이미 읽은 서버는 저장한 프로필을 실행 중 프로필 목록에 바로 적용하고, 서버가 식별자 없이 시작된 최초 설치에서만 재시작 필요를 반환합니다. 연결 이력이 없는 프로필의 저장소 수정도 같은 API로 처리하며 프로필 ID·외부 설치 UUID를 유지합니다. 응답에는 내부/외부 설치 ID·프로필 ID·저장소·등록 여부와 사용 중인 토큰의 앞부분(`tokenPreview`: GitHub 공통 접두어 뒤 10자, 토큰 길이의 절반 이하)만 포함하고 키·토큰 전체는 포함하지 않습니다. 앞부분은 저장 형식을 바꾸지 않고 조회 시 기존 암호문(없으면 `tokenEnv` 환경 변수)에서 계산합니다.
 
 사내 서버의 동기화 로그는 DB가 아닌 파일에 저장합니다([운영 안내](OPERATIONS.md#사내-서버-동기화-로그)). `GET /api/teams/:id/sync/log?date=YYYY-MM-DD&problems=1&before=<위치>`는 팀장·시스템 관리자에게 `{ level, levels, canSetLevel, retentionDays, date, dates, entries, next }`를 돌려줍니다. `entries`는 최신순 200건이고 각 항목의 `line`은 그 줄이 그날 파일에서 시작하는 바이트 위치이며, `next`를 `before`로 넘겨 이전 기록을 이어 읽습니다. 파일은 끝에서부터 1MiB씩 비동기로 읽으므로 큰 파일도 한 쪽 분량만 읽고, 위치는 읽는 동안 기록이 더해져도 유효합니다. `problems=1`은 실패(`ok: false`)와 `state`·`worker`·`image` 기록만 고릅니다. 한 요청이 거르며 건너뛰는 줄은 4MiB(`SYNC_LOG_SCAN`)까지이므로, 걸러 본 쪽은 200건보다 적거나 비어 있어도 `next`가 있을 수 있습니다. `next`가 `null`이면 그날의 처음까지 읽은 것입니다. 화면은 빈 쪽이면 같은 날짜의 `next`로 이어 읽어 기록이 나오거나 그날의 처음에 닿을 때까지 읽습니다. `POST /api/teams/:id/sync/log/download`는 `{ date }`의 파일을 `sync-log-<날짜>.jsonl` 첨부로 스트리밍합니다. `PUT /api/admin/teams/:id/sync-log-level`은 시스템 관리자가 `{ level }`(`changes`·`cycles`·`git`)을 바꿉니다. 내려받기와 기록 수준 변경은 사내 서버에서만 제공합니다.
 
@@ -739,3 +739,9 @@ operations 이벤트는 `resultSum`을 함께 싣습니다. 정의는 다음과 
 - 사내 SQLite `sheet_clones.data`와 앱·API 응답 형식은 바뀌지 않습니다.
 
 receipt는 원문을 보존하고 16MiB 한도로 별도 계수합니다(12MiB 경고). 기존 과다 이력의 조회·백업을 차단하지 않으며 새 저장은 예상 receipt까지 사전에 계산해 전체 트랜잭션을 거절합니다. 외부의 공유 업무·충돌·pending과 공유 엔티티 수에는 기본 상한이 없으며, 외부 환경에 `SYNC_MAX_STATE_BYTES`·`SYNC_MAX_ENTITIES`를 지정한 경우에만 검사합니다. 이 외부 업무 한도를 내부 SQLite에 적용하지 않습니다. `GET /teams/:id/sync`의 `canonicalHash`·`protocol`·`receiptCapacity`는 관리·전환 확인용입니다.
+
+### 동기화 프로토콜 6과 충돌 보관함
+
+SQLite v36과 PostgreSQL team v5에 추가된 `sync_conflicts.body_state`의 기본값은 `full`입니다. 스키마 변경은 기존 원문을 보존합니다. 프로토콜 5에서 6으로 명시 전환하면 해결된 충돌은 `resolved-pruned` 표식으로 바뀝니다. 표식에는 팀·저장소·충돌·원래 명령·해결 명령의 ID만 있습니다. 원래 명령과 해결 명령의 영수증, 업무 값과 버전은 유지됩니다. 새 해결 명령을 공유 상태에 반영하는 트랜잭션에서 원문을 없애고 PostgreSQL 목록 요약도 제거합니다. 미해결 및 공유 대기 충돌은 계속 비교할 수 있습니다.
+
+전환 이벤트는 부모 Git 커밋, 전후 상태 해시, 충돌 ID 순으로 정렬한 원문 해시 목록의 해시와 건수, 전환 후 스냅샷 해시를 기록합니다. 프로토콜 6 팀의 논리 이관 버전은 3이고 외부 백업 manifest 버전은 7입니다. manifest의 `layout`이 기존 계정·슬라이드 구성(1~6)을 지정합니다. 프로토콜 5 이하는 기존 이관 버전 2를 사용합니다.

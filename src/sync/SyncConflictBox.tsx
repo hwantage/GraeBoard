@@ -68,11 +68,15 @@ const choices: Record<Choice, string> = {
 export default function SyncConflictBox({
   teamId,
   people = [],
+  retainsHistory,
+  openCount,
   onClose,
   onChanged,
 }: {
   teamId: string;
   people?: User[];
+  retainsHistory: boolean;
+  openCount?: number;
   onClose: () => void;
   onChanged?: () => void;
 }) {
@@ -115,12 +119,14 @@ export default function SyncConflictBox({
         ),
     [conflicts, values, view],
   );
+  const visibleIds = useRef(new Set<string>());
   async function loadValues(conflictId: string) {
     setValueErrors((current) => ({ ...current, [conflictId]: "" }));
     try {
       const { base, current, desired } = await api<Conflict>(
         `${prefix}/conflicts/${encodeURIComponent(conflictId)}`,
       );
+      if (!visibleIds.current.has(conflictId)) return;
       setValues((kept) => ({
         ...kept,
         [conflictId]: { base, current, desired },
@@ -168,6 +174,20 @@ export default function SyncConflictBox({
         // Refresh only as many records as the person already loaded after a
         // resolution. Opening a tab and More each fetch just one page.
       } while (!append && after && loaded.length < refreshCount);
+      const ids = new Set(append ? visibleIds.current : []);
+      for (const item of loaded) ids.add(item.conflictId);
+      visibleIds.current = ids;
+      if (!append) {
+        setValues((kept) =>
+          Object.fromEntries(
+            Object.entries(kept).filter(([id]) => ids.has(id)),
+          ),
+        );
+        if (editing && !ids.has(editing)) {
+          setEditing("");
+          setDraft("");
+        }
+      }
       setLoadError("");
       setNext(after);
       setConflicts((current) =>
@@ -211,10 +231,11 @@ export default function SyncConflictBox({
     setLoadingMore(false);
     void load(controller.signal);
     return () => {
+      visibleIds.current.clear();
       controller.abort();
       listRequest.current++;
     };
-  }, [teamId, view]);
+  }, [teamId, view, openCount]);
   const fail = (conflictId: string, message: string) =>
     setErrors((current) => ({ ...current, [conflictId]: message }));
   // Remember a refusal so its card can guide the person to keep the first
@@ -327,53 +348,59 @@ export default function SyncConflictBox({
   return createPortal(
     <Modal
       title="충돌 보관함"
-      help="같은 항목을 사내와 외부에서 함께 고쳐 충돌한 목록입니다. 해결 필요에서 두 수정을 비교해 해결 방법을 고르고, 해결 내역에서 과거 충돌을 확인할 수 있습니다."
+      help={
+        retainsHistory
+          ? "같은 항목을 사내와 외부에서 함께 고쳐 충돌한 목록입니다. 해결 필요에서 두 수정을 비교해 해결 방법을 고르고, 해결 내역에서 과거 충돌을 확인할 수 있습니다."
+          : "사내와 외부의 수정을 비교해 해결 방법을 고르세요. 해결이 동기화되면 비교 내용은 삭제됩니다."
+      }
       wide
       className="sync-conflict-box"
       onClose={onClose}
     >
-      <div className="settings-tabs" role="tablist" aria-label="충돌 목록">
-        {(["open", "resolved"] as const).map((key) => (
-          <button
-            key={key}
-            type="button"
-            id={`${tabId}-${key}`}
-            role="tab"
-            aria-selected={view === key}
-            aria-controls={`${tabId}-panel`}
-            tabIndex={view === key ? 0 : -1}
-            disabled={busy}
-            onClick={() => {
-              if (view === key) return;
-              setView(key);
-              setSelected(new Set());
-              setExpanded(new Set());
-            }}
-            onKeyDown={(event) => {
-              const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-              if (!keys.includes(event.key)) return;
-              event.preventDefault();
-              const next =
-                event.key === "Home"
-                  ? "open"
-                  : event.key === "End"
-                    ? "resolved"
-                    : key === "open"
+      {retainsHistory && (
+        <div className="settings-tabs" role="tablist" aria-label="충돌 목록">
+          {(["open", "resolved"] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              id={`${tabId}-${key}`}
+              role="tab"
+              aria-selected={view === key}
+              aria-controls={`${tabId}-panel`}
+              tabIndex={view === key ? 0 : -1}
+              disabled={busy}
+              onClick={() => {
+                if (view === key) return;
+                setView(key);
+                setSelected(new Set());
+                setExpanded(new Set());
+              }}
+              onKeyDown={(event) => {
+                const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+                if (!keys.includes(event.key)) return;
+                event.preventDefault();
+                const next =
+                  event.key === "Home"
+                    ? "open"
+                    : event.key === "End"
                       ? "resolved"
-                      : "open";
-              const tab = document.getElementById(`${tabId}-${next}`);
-              tab?.click();
-              tab?.focus();
-            }}
-          >
-            {key === "open" ? "해결 필요" : "해결 내역"}
-          </button>
-        ))}
-      </div>
+                      : key === "open"
+                        ? "resolved"
+                        : "open";
+                const tab = document.getElementById(`${tabId}-${next}`);
+                tab?.click();
+                tab?.focus();
+              }}
+            >
+              {key === "open" ? "해결 필요" : "해결 내역"}
+            </button>
+          ))}
+        </div>
+      )}
       <div
-        role="tabpanel"
+        role={retainsHistory ? "tabpanel" : undefined}
         id={`${tabId}-panel`}
-        aria-labelledby={`${tabId}-${view}`}
+        aria-labelledby={retainsHistory ? `${tabId}-${view}` : undefined}
       >
         <ErrorNote error={loadError} />
         {!listed ? (
@@ -484,8 +511,10 @@ export default function SyncConflictBox({
                           해결 방법을 저장했습니다:{" "}
                           <strong>{choices[saved.choice]}</strong> (
                           {syncTime(saved.createdAt)}). 다음 동기화 때{" "}
-                          {peerSite}에도 반영되고, 그 뒤 해결 내역에서 볼 수
-                          있습니다.
+                          {peerSite}에도 반영되고,{" "}
+                          {retainsHistory
+                            ? "그 뒤 해결 내역에서 볼 수 있습니다."
+                            : "비교 내용은 삭제됩니다."}
                         </p>
                       )}
                       {conflict.resolved && (
@@ -494,7 +523,12 @@ export default function SyncConflictBox({
                           최종 해결 결과가 아닙니다.
                         </p>
                       )}
-                      {refusal && <RefusalGuide refusal={refusal} />}
+                      {refusal && (
+                        <RefusalGuide
+                          refusal={refusal}
+                          retainsHistory={retainsHistory}
+                        />
+                      )}
                       {!loaded ? (
                         valueErrors[conflict.conflictId] ? (
                           <>
@@ -618,7 +652,13 @@ export default function SyncConflictBox({
  * and how to settle it: review what keeping the first edit discards, copy what
  * must stay, then keep the first edit.
  */
-function RefusalGuide({ refusal }: { refusal: Refusal }) {
+function RefusalGuide({
+  refusal,
+  retainsHistory,
+}: {
+  refusal: Refusal;
+  retainsHistory: boolean;
+}) {
   return (
     <div className="team-sync-conflict-guide" role="alert">
       <p>
@@ -642,7 +682,10 @@ function RefusalGuide({ refusal }: { refusal: Refusal }) {
         </li>
         <li>
           <strong>먼저 수정으로 유지</strong>를 누릅니다. 나중에 수정은
-          버려지고, 이 항목은 다음 동기화 뒤 해결 내역으로 이동합니다.
+          버려지고,{" "}
+          {retainsHistory
+            ? "이 항목은 다음 동기화 뒤 해결 내역으로 이동합니다."
+            : "다음 동기화 뒤 비교 내용이 삭제됩니다."}
         </li>
       </ol>
       {refusal.reason === "Duplicate name" && (

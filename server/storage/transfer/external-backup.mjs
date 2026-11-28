@@ -13,8 +13,9 @@ import {
   databaseRow,
   portableHash,
   verifyTransfer,
+  transferState,
 } from "../../../shared/transfer/logical-format.mjs";
-import { canonical, digest, entityId } from "../../sync/core/protocol.mjs";
+import { canonical, digest } from "../../sync/core/protocol.mjs";
 import {
   imageReferences,
   activeImageReferences,
@@ -33,6 +34,8 @@ import {
 // (4·5·6 for 1·2·3), so a tool that predates slides refuses it instead of
 // restoring it without them.
 const SLIDES_VERSION_OFFSET = 3;
+const backupLayout = (manifest) =>
+  manifest.version === 7 ? manifest.layout : manifest.version;
 const layoutVersion = (version) =>
   version > SLIDES_VERSION_OFFSET ? version - SLIDES_VERSION_OFFSET : version;
 
@@ -155,22 +158,7 @@ export class S3ImageStore {
 }
 export function stateFrom(bundle) {
   const tables = verifyTransfer(bundle).tables,
-    state = { entities: {}, receipts: {}, conflicts: {} };
-  for (const row of tables.sync_entities) {
-    const key = JSON.parse(row.entity_key);
-    state.entities[entityId(row.entity, key)] = {
-      entity: row.entity,
-      key,
-      generation: row.generation,
-      version: row.version,
-      payload: JSON.parse(row.payload),
-      deleted: !!row.deleted,
-    };
-  }
-  for (const row of tables.sync_receipts)
-    state.receipts[row.op_id] = JSON.parse(row.receipt);
-  for (const row of tables.sync_conflicts)
-    state.conflicts[row.conflict_id] = JSON.parse(row.payload);
+    state = transferState(tables);
   const pending = tables.sync_outbox
     .filter((row) => row.status !== "acknowledged")
     .map((row) => JSON.parse(row.payload));
@@ -235,6 +223,7 @@ export async function backupExternal({ control, teams, destination }) {
     throw new Error("Backup target already exists");
   await mkdir(partial, { recursive: true, mode: 0o700 });
   const guards = [];
+  let pruning = false;
   try {
     const manifest = {
       format: "graeboard-external-backup",
@@ -269,6 +258,7 @@ export async function backupExternal({ control, teams, destination }) {
         }),
         snapshot = stateFrom(bundle),
         folder = join(partial, teamId);
+      if (bundle.version === 3) pruning = true;
       await mkdir(join(folder, "images"), { recursive: true, mode: 0o700 });
       await writeFile(
         join(folder, "team.json"),
@@ -317,6 +307,10 @@ export async function backupExternal({ control, teams, destination }) {
     }
     if (manifest.teams.some((team) => team.slides))
       manifest.version += SLIDES_VERSION_OFFSET;
+    if (pruning) {
+      manifest.layout = manifest.version;
+      manifest.version = 7;
+    }
     await writeFile(
       join(partial, "manifest.json"),
       JSON.stringify({ ...manifest, hash: portableHash(manifest) }, null, 2) +
@@ -337,15 +331,16 @@ export async function readExternalBackup(directory) {
       await readFile(join(directory, "manifest.json"), "utf8"),
     ),
     { hash, ...body } = manifest;
+  const physicalLayout = backupLayout(manifest);
   if (
     manifest.format !== "graeboard-external-backup" ||
-    ![1, 2, 3, 4, 5, 6].includes(manifest.version) ||
-    manifest.version > SLIDES_VERSION_OFFSET !==
+    ![1, 2, 3, 4, 5, 6].includes(physicalLayout) ||
+    physicalLayout > SLIDES_VERSION_OFFSET !==
       manifest.teams.some((team) => team.slides) ||
     portableHash(body) !== hash
   )
     throw new Error("External backup manifest checksum mismatch");
-  const layout = layoutVersion(manifest.version);
+  const layout = layoutVersion(physicalLayout);
   const teams = [];
   for (const entry of manifest.teams) {
     if (
@@ -357,6 +352,8 @@ export async function readExternalBackup(directory) {
       await readFile(join(directory, entry.path), "utf8"),
     );
     verifyTransfer(bundle);
+    if (bundle.version === 3 && manifest.version !== 7)
+      throw new Error("Conflict backup manifest version mismatch");
     if (bundle.hash !== entry.hash || bundle.payload.teamId !== entry.teamId)
       throw new Error("Team backup checksum mismatch");
     const images = new Map();
@@ -386,6 +383,11 @@ export async function readExternalBackup(directory) {
         : null,
     });
   }
+  if (
+    (manifest.version === 7) !==
+    teams.some(({ bundle }) => bundle.version === 3)
+  )
+    throw new Error("Conflict backup manifest version mismatch");
   let control;
   if (manifest.control) {
     if (manifest.control.path !== "control.json")
@@ -432,7 +434,8 @@ export async function restoreExternal({
   dryRun = false,
 }) {
   const backup = await readExternalBackup(source);
-  if (!!control?.site !== layoutVersion(backup.manifest.version) >= 2)
+  const siteLayout = layoutVersion(backupLayout(backup.manifest)) >= 2;
+  if (!!control?.site !== siteLayout)
     throw new Error("Site and legacy backup layouts cannot be interchanged");
   if (control) {
     if (!backup.control) throw new Error("Control snapshot is absent");

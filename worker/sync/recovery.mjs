@@ -5,7 +5,7 @@ import {
   entityId,
   ENTITIES,
   protocolVersion,
-  ROW_PROTOCOL,
+  usesCloneRows,
 } from "../../server/sync/core/protocol.mjs";
 import { project } from "../../server/sync/core/reducer.mjs";
 import { isExcluded } from "../../server/sync/core/retention.mjs";
@@ -147,7 +147,7 @@ export async function recoveryRoutes(ctx, path, method, body) {
         visible = siteEntities(project(snapshot, snapshot.pending).entities),
         // Under protocol 5 the site rows of a copy are its row records and
         // compare with C one by one; before it they are part of the copy.
-        rowRecords = protocolVersion(snapshot) === ROW_PROTOCOL,
+        rowRecords = usesCloneRows(protocolVersion(snapshot)),
         exclusions = snapshot.exclusions.filter(
           (r) => r.site_id === ctx.env.INSTALLATION_ID,
         ),

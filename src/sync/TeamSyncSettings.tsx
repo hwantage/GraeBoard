@@ -865,6 +865,9 @@ export default function TeamSyncSettings({
           )}
           {conflictsOpen && (
             <SyncConflictBox
+              key={status?.protocol}
+              retainsHistory={status?.protocol !== 6}
+              openCount={status?.protocol === 6 ? status.conflicts : undefined}
               teamId={team.id}
               people={people}
               onClose={() => setConflictsOpen(false)}

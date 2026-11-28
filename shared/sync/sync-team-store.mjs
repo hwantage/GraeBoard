@@ -3,6 +3,7 @@ import {
   digest,
   entityId,
   equal,
+  isPrunedConflict,
 } from "../../server/sync/core/protocol.mjs";
 import { ProtocolError } from "../../server/sync/core/errors.mjs";
 import { parseStoredSyncOperation } from "../../server/sync/core/sync-operation-cache.mjs";
@@ -90,8 +91,13 @@ export function prepareStatePatch(previous, state) {
         "Canonical receipts cannot be removed",
       );
   for (const [id, conflict] of Object.entries(state.conflicts)) {
-    if (previous.conflicts[id] && equal(previous.conflicts[id], conflict))
-      continue;
+    const previousConflict = previous.conflicts[id];
+    if (previousConflict && equal(previousConflict, conflict)) continue;
+    if (isPrunedConflict(previousConflict))
+      throw new ProtocolError(
+        "SYNC_INTEGRITY",
+        "A pruned conflict is immutable",
+      );
     patch.conflicts.push([
       id,
       conflict.opId,
@@ -160,10 +166,24 @@ const methods = {
     )).rows)
       receipts[row.op_id] = parse(row.receipt);
     for (const row of (yield query(
-      "SELECT conflict_id,payload FROM sync_conflicts WHERE team_id=$1 ORDER BY conflict_id",
+      "SELECT * FROM sync_conflicts WHERE team_id=$1 ORDER BY conflict_id",
       [this.teamId],
-    )).rows)
-      conflicts[row.conflict_id] = parse(row.payload);
+    )).rows) {
+      const value = parse(row.payload);
+      const compact = isPrunedConflict(value);
+      if (
+        (row.body_state === "pruned") !== compact ||
+        (compact &&
+          (value.resolution !== row.resolution ||
+            value.opId !== row.op_id ||
+            value.conflictId !== row.conflict_id))
+      )
+        throw new ProtocolError(
+          "SYNC_INTEGRITY",
+          "Stored conflict marker mismatch",
+        );
+      conflicts[row.conflict_id] = value;
+    }
     return { entities, receipts, conflicts };
   },
   *readEntity(entity, key) {
@@ -318,10 +338,28 @@ const methods = {
         receipt,
       ],
     );
+    const full = [],
+      pruned = [];
+    for (const row of patch.conflicts) {
+      const [id, , payload, resolution] = row;
+      if (
+        resolution &&
+        isPrunedConflict(state?.conflicts?.[id] ?? JSON.parse(payload))
+      )
+        pruned.push(row);
+      else full.push(row);
+    }
+    yield* write(
+      "sync_conflicts",
+      "team_id,conflict_id,op_id,payload,resolution,body_state",
+      pruned,
+      (row) => [teamId, ...row, "pruned"],
+      " ON CONFLICT(team_id,conflict_id) DO UPDATE SET payload=excluded.payload,resolution=excluded.resolution,body_state=excluded.body_state",
+    );
     yield* write(
       "sync_conflicts",
       "team_id,conflict_id,op_id,payload,resolution",
-      patch.conflicts,
+      full,
       (row) => [teamId, ...row],
       " ON CONFLICT(team_id,conflict_id) DO UPDATE SET payload=excluded.payload,resolution=excluded.resolution",
     );
@@ -329,7 +367,7 @@ const methods = {
       yield* write(
         "sync_conflict_summaries",
         "team_id,conflict_id,summary",
-        patch.conflicts,
+        full,
         ([id, , payload]) => [
           teamId,
           id,

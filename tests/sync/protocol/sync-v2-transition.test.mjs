@@ -27,7 +27,10 @@ import { makeOperation } from "../../../server/sync/core/operations.mjs";
 import { boundStore } from "../../../worker/sync/sync-store.mjs";
 import { SheetCloneBusinessService } from "../../../server/storage/sheet-clones/sheet-clone-service.mjs";
 import { PostgresSheetCloneRepository } from "../../../worker/storage/sheet-clones/postgres-sheet-clones.mjs";
-import { applicationEntities } from "../../../server/sync/core/versions.mjs";
+import {
+  applicationEntities,
+  upgradeState,
+} from "../../../server/sync/core/versions.mjs";
 
 function store(f, head, state = f.state) {
   return {
@@ -93,10 +96,11 @@ async function repository(t, f) {
 
 // Protocol 5 is what a new transition makes; protocol 4 transitions already in
 // a repository are still read, so both are exercised.
-for (const target of [4, 5])
-  test(`A3/A6 two paused peers perform one immutable protocol ${target} transition, preserve protocol 3 backup and reject unsupported readers without advancing cursors`, async (t) => {
-    const f = sqliteFixture(t),
-      { transport, head } = await repository(t, f),
+for (const target of [4, 5, 6])
+  test(`A3/A6 two paused peers perform one immutable protocol ${target} transition and reject unsupported readers without advancing cursors`, async (t) => {
+    const f = sqliteFixture(t);
+    if (target === 6) f.state = upgradeState(f.state, 5);
+    const { transport, head } = await repository(t, f),
       identity = { teamId: f.teamId, repoId: f.link.repo_id };
     const a = store(f, head),
       b = store(f, head),
@@ -165,16 +169,47 @@ for (const target of [4, 5])
       envelope = JSON.parse(
         await transport.readFile(published.head, event.path),
       );
-    assert.equal(
-      stateHash(
-        decodeSnapshot(
-          await transport.readFile(published.head, envelope.previousPath),
-        ).state,
-      ),
-      options.expectedHash,
-    );
+    if (target === 6) {
+      assert.equal(envelope.previousPath, undefined);
+      assert.equal(
+        added.filter(({ path }) => path.startsWith("snapshots/")).length,
+        1,
+      );
+      const tampered = await transport.createCandidate(head, {
+        [event.path]: canonical({
+          ...envelope,
+          pruning: { ...envelope.pruning, hash: "0".repeat(64) },
+        }),
+        [envelope.path]: await transport.readFile(
+          published.head,
+          envelope.path,
+        ),
+      });
+      const untouched = store(f, head);
+      const verifying = new SyncService({
+        transport,
+        store: untouched,
+        identity,
+      });
+      await assert.rejects(
+        verifying.receive(untouched.link, tampered),
+        /manifest mismatch/,
+      );
+      assert.equal(untouched.link.canonical_head, head);
+      assert.equal(untouched.commits.length, 0);
+    } else {
+      assert.equal(
+        stateHash(
+          decodeSnapshot(
+            await transport.readFile(published.head, envelope.previousPath),
+          ).state,
+        ),
+        options.expectedHash,
+      );
+    }
     const again = await service.upgrade({
       ...options,
+      target,
       expectedHead: published.head,
       expectedHash: published.stateHash,
     });

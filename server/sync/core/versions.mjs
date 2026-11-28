@@ -6,6 +6,9 @@ import {
   protocolMarker,
   PROTOCOL,
   ROW_PROTOCOL,
+  PRUNED_PROTOCOL,
+  prunedConflict,
+  usesCloneRows,
   SPLIT_PROTOCOL,
   sheetCloneFormatId,
 } from "./protocol.mjs";
@@ -60,7 +63,7 @@ export const isSheetCloneChild = (entity) =>
   ].includes(entity);
 /** How a protocol splits a sheet clone into records; null when it does not. */
 export const sheetCloneSplitter = (version) =>
-  version === ROW_PROTOCOL
+  usesCloneRows(version)
     ? splitSheetCloneRows
     : version === SPLIT_PROTOCOL
       ? splitSheetCloneRecord
@@ -174,7 +177,7 @@ const MARKER = entityId("protocol", []);
 // protocol marker is not application data.
 export function applicationEntities(entities) {
   const version = protocolVersion({ entities });
-  if (version === ROW_PROTOCOL) return composedRows(entities);
+  if (usesCloneRows(version)) return composedRows(entities);
   if (version !== SPLIT_PROTOCOL) {
     if (!Object.hasOwn(entities, MARKER)) return entities;
     const { [MARKER]: marker, ...rest } = entities;
@@ -332,17 +335,50 @@ export const isSheetCloneRowParent = (payload) => plainObject(payload?.formats);
 // copy as the same parent, format and row records as C, so a change to one
 // row writes one row; earlier protocols keep the copy as one record.
 export function siteEntities(entities) {
-  if (protocolVersion({ entities }) !== ROW_PROTOCOL)
+  if (!usesCloneRows(protocolVersion({ entities })))
     return applicationEntities(entities);
   if (!Object.hasOwn(entities, MARKER)) return entities;
   const { [MARKER]: marker, ...rest } = entities;
   return rest;
 }
 
+export function pruningManifest(state) {
+  const entries = Object.keys(state.conflicts)
+    .filter((id) => state.conflicts[id].resolution)
+    .sort()
+    .map((id) => [id, digest(state.conflicts[id])]);
+  return { count: entries.length, hash: digest(entries) };
+}
 // The explicit transition from protocol 3: each sheet clone is split into
 // deterministic records, rows and cells for protocol 4 (formerly 1 -> 2) or
 // formats and rows for protocol 5. The token labels are part of each format.
 export function upgradeState(state, target = SPLIT_PROTOCOL) {
+  if (target === PRUNED_PROTOCOL) {
+    if (protocolVersion(state) !== ROW_PROTOCOL)
+      throw new Error("Conflict pruning requires protocol 5");
+    const conflicts = Object.fromEntries(
+      Object.entries(state.conflicts).map(([id, conflict]) => {
+        const receipt = state.receipts[conflict.resolution];
+        if (
+          !conflict.resolution ||
+          !["applied", "noop"].includes(receipt?.result)
+        )
+          throw new Error("Conflict pruning requires a confirmed resolution");
+        return [
+          id,
+          prunedConflict(id, conflict.resolution, conflict.operation),
+        ];
+      }),
+    );
+    return {
+      entities: {
+        ...state.entities,
+        [MARKER]: protocolMarker(target, digest(["protocol-6", digest(state)])),
+      },
+      receipts: state.receipts,
+      conflicts,
+    };
+  }
   if (![SPLIT_PROTOCOL, ROW_PROTOCOL].includes(target))
     throw new Error("Unsupported protocol upgrade target");
   const split =

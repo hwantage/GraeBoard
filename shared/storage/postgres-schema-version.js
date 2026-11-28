@@ -23,6 +23,8 @@ export const ACCESS_TOKEN_CHECKSUM =
   "93267cbac2c6ec29df185703716f1a557241b9a9309790ecd0a17e3436478bb1";
 export const TEAM_CONFLICT_SUMMARIES_CHECKSUM =
   "d7dbacf2417e398ed118a1b433e29290ba63e33345746c94e558b13d8ab3f9d8";
+export const TEAM_CONFLICT_BODIES_CHECKSUM =
+  "a92da8dafcd96d7b4208853569c45417936c8e435df2a060a1231b0df0f0c440";
 export function postgresHistoryVersion(
   rows,
   scope,
@@ -40,6 +42,7 @@ export function postgresHistoryVersion(
           TEAM_MAINTENANCE_CHECKSUM,
           TEAM_SHEET_CLONE_CHECKSUM,
           TEAM_CONFLICT_SUMMARIES_CHECKSUM,
+          TEAM_CONFLICT_BODIES_CHECKSUM,
         ]
       : []),
     ...(scope === "control" ? [ACCESS_TOKEN_CHECKSUM] : []),

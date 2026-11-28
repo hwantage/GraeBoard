@@ -14,6 +14,10 @@ import {
   supportedVersion,
   PROTOCOL,
   ROW_PROTOCOL,
+  PRUNED_PROTOCOL,
+  prunedConflict,
+  isPrunedConflict,
+  usesCloneRows,
   SPLIT_PROTOCOL,
 } from "./protocol.mjs";
 
@@ -78,7 +82,7 @@ export function mergeMarkdown(base, current, desired, reducer = PROTOCOL) {
   return text + base.slice(offset);
 }
 // The protocols that keep a sheet clone's rows as their own records.
-const SHEET_CLONE_RECORDS = [SPLIT_PROTOCOL, ROW_PROTOCOL];
+const SHEET_CLONE_RECORDS = [SPLIT_PROTOCOL, ROW_PROTOCOL, PRUNED_PROTOCOL];
 // Protocol 5 row cells and format assignments: different keys merge, the same
 // key changed on both sides does not.
 function mergeSheetCloneCells(base, current, desired) {
@@ -153,6 +157,27 @@ export function validateSnapshot(state, identity) {
     );
   }
   for (const [id, conflict] of Object.entries(state.conflicts)) {
+    if (isPrunedConflict(conflict)) {
+      if (
+        protocolVersion(state) !== PRUNED_PROTOCOL ||
+        !token(id) ||
+        !token(conflict.resolution) ||
+        !equal(conflict, prunedConflict(id, conflict.resolution, identity)) ||
+        !["conflict", "dependency-blocked"].includes(
+          state.receipts[id]?.result,
+        ) ||
+        !["applied", "noop"].includes(
+          state.receipts[conflict.resolution]?.result,
+        )
+      )
+        throw new Error("Invalid pruned conflict or resolution receipt");
+      continue;
+    }
+    if (
+      protocolVersion(state) === PRUNED_PROTOCOL &&
+      (conflict?.resolution !== null || state.receipts[id]?.conflictId !== id)
+    )
+      throw new Error("Invalid open conflict or original receipt");
     // A conflict settled under protocol 1 or 2 stays in C as it was recorded,
     // like its receipt: immutable history whose operation hash the receipt
     // binds. Its content is not read again, so it is checked as a record only.
@@ -220,7 +245,8 @@ export function validateSnapshot(state, identity) {
       (["conflict", "dependency-blocked"].includes(receipt.result)
         ? receipt.conflictId !== id ||
           !state.conflicts[id] ||
-          digest(state.conflicts[id].operation) !== receipt.payloadHash
+          (!isPrunedConflict(state.conflicts[id]) &&
+            digest(state.conflicts[id].operation) !== receipt.payloadHash)
         : receipt.conflictId !== null)
     )
       throw new Error("Invalid receipt");
@@ -336,7 +362,11 @@ export function reduce(
   };
   for (const change of op.changes)
     remember(entityId(change.entity, change.key));
-  if (!reason)
+  // Another published resolution can win the entire frontier while ours is queued.
+  const alreadyResolved =
+    op.protocol === PRUNED_PROTOCOL &&
+    op.resolves?.some((id) => !!state.conflicts[id]?.resolution);
+  if (!reason && !alreadyResolved)
     for (const c of op.changes) {
       const key = entityId(c.entity, c.key),
         current = entities[key];
@@ -448,7 +478,7 @@ export function reduce(
             // Protocol 5: cells of a row and format assignments of a copy
             // merge key by key.
             if (
-              op.reducer === ROW_PROTOCOL &&
+              usesCloneRows(op.reducer) &&
               ((c.entity === "sheetCloneTask" && field === "cells") ||
                 (c.entity === "sheetClone" && field === "formats"))
             ) {
@@ -545,10 +575,13 @@ export function reduce(
       ),
       resolution: null,
     };
-  else if (op.resolves)
+  else if (op.resolves && !alreadyResolved)
     for (const id of op.resolves)
       if (conflicts[id])
-        conflicts[id] = resolveSyncConflict(conflicts[id], op.opId);
+        conflicts[id] =
+          op.protocol === PRUNED_PROTOCOL
+            ? prunedConflict(id, op.opId, identity)
+            : resolveSyncConflict(conflicts[id], op.opId);
   const receipts = context ? state.receipts : { ...state.receipts };
   receipts[op.opId] = receipt;
   return {

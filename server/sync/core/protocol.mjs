@@ -31,6 +31,21 @@ import {
 export const PROTOCOL = 3;
 export const SPLIT_PROTOCOL = 4;
 export const ROW_PROTOCOL = 5;
+export const PRUNED_PROTOCOL = 6;
+export const usesCloneRows = (version) =>
+  version === ROW_PROTOCOL || version === PRUNED_PROTOCOL;
+export const isPrunedConflict = (conflict) =>
+  conflict?.kind === "resolved-pruned";
+export function prunedConflict(id, resolution, identity) {
+  return {
+    kind: "resolved-pruned",
+    teamId: identity.teamId,
+    repoId: identity.repoId,
+    conflictId: id,
+    opId: id,
+    resolution,
+  };
+}
 
 export const ENTITIES_WHOLE = new Set([
   "team",
@@ -62,12 +77,12 @@ const ENTITIES_ROWS = new Set([
 export const ENTITIES = new Set([...ENTITIES_SPLIT, ...ENTITIES_ROWS]);
 /** The entities one protocol version shares. */
 export const entitiesFor = (version) =>
-  version === ROW_PROTOCOL
+  usesCloneRows(version)
     ? ENTITIES_ROWS
     : version === SPLIT_PROTOCOL
       ? ENTITIES_SPLIT
       : ENTITIES_WHOLE;
-const VERSIONS = [PROTOCOL, SPLIT_PROTOCOL, ROW_PROTOCOL];
+const VERSIONS = [PROTOCOL, SPLIT_PROTOCOL, ROW_PROTOCOL, PRUNED_PROTOCOL];
 // The version C's protocol marker names. Before anything is shared C is
 // empty and its first publication starts at protocol 3; records without a
 // supported marker (0) belong to a protocol this runtime does not read.
@@ -518,8 +533,7 @@ const rowPayloadFields = {
   sheetCloneTask: ["data", "cells"],
 };
 const fieldsFor = (entity, version) =>
-  (version === ROW_PROTOCOL && rowPayloadFields[entity]) ||
-  payloadFields[entity];
+  (usesCloneRows(version) && rowPayloadFields[entity]) || payloadFields[entity];
 /**
  * The key of a sheet clone's formatting or rule record: a hash of its payload
  * (a format) or of the rule (a rule).
@@ -713,7 +727,7 @@ export function validateEntityPayload(
   } else if (entity === "sheetCloneRule") {
     if (!plain(payload.data) || sheetCloneFormatId(payload.data) !== key[1])
       throw new Error("Invalid sheetClone rule");
-  } else if (entity === "sheetCloneTask" && version === ROW_PROTOCOL) {
+  } else if (entity === "sheetCloneTask" && usesCloneRows(version)) {
     const { data, cells } = payload;
     if (
       !plain(data) ||
@@ -787,7 +801,7 @@ export function validateEntityPayload(
     // formatted row's formatting record. Keeping that here lets a format
     // change over every row carry no row.
     if (
-      version === ROW_PROTOCOL &&
+      usesCloneRows(version) &&
       (!plain(payload.formats) ||
         Object.entries(payload.formats).some(
           ([id, format]) =>
@@ -999,8 +1013,10 @@ function validateResolutionState(op, state) {
         Object.hasOwn(state.conflicts, id) && state.conflicts[id];
       if (
         !conflict ||
-        conflict.operation?.teamId !== op.teamId ||
-        conflict.operation?.repoId !== op.repoId
+        (isPrunedConflict(conflict) ? conflict : conflict.operation)?.teamId !==
+          op.teamId ||
+        (isPrunedConflict(conflict) ? conflict : conflict.operation)?.repoId !==
+          op.repoId
       )
         throw new Error(
           "Conflict resolution references a missing or foreign conflict",

@@ -64,12 +64,23 @@ export async function rebuildConflictSummaries(tx, teamId = null) {
           [page.map((row) => row.team_id), page.map((row) => row.id)],
         )
       ).rows;
+      const visible = [];
+      for (const row of rows) {
+        const payload = JSON.parse(row.payload);
+        if (source === "sync_conflicts" && payload.kind === "resolved-pruned")
+          continue;
+        visible.push({
+          teamId: row.team_id,
+          id: row.id,
+          summary: JSON.stringify(summarize(payload)),
+        });
+      }
       await tx.query(
         `INSERT INTO ${target}(team_id,${key},summary) SELECT * FROM unnest($1::text[],$2::text[],$3::text[]) ON CONFLICT(team_id,${key}) DO UPDATE SET summary=EXCLUDED.summary`,
         [
-          rows.map((row) => row.team_id),
-          rows.map((row) => row.id),
-          rows.map((row) => JSON.stringify(summarize(JSON.parse(row.payload)))),
+          visible.map((row) => row.teamId),
+          visible.map((row) => row.id),
+          visible.map((row) => row.summary),
         ],
       );
       afterTeam = page.at(-1).team_id;

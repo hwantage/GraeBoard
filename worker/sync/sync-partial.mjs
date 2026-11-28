@@ -154,7 +154,7 @@ export class CanonicalSlice {
       rows.push(
         ...(
           await this.tx.query(
-            `SELECT conflict_id,json_build_object('resolution',resolution,'operation',json_build_object('teamId',json_extract_path_text(payload::json,'operation','teamId'),'repoId',json_extract_path_text(payload::json,'operation','repoId')))::text AS payload FROM sync_conflicts WHERE team_id=$1 AND conflict_id=ANY($2)`,
+            `SELECT conflict_id,CASE WHEN ${this.tx.pruning ? "body_state='pruned'" : "false"} THEN payload ELSE json_build_object('resolution',resolution,'operation',json_build_object('teamId',json_extract_path_text(payload::json,'operation','teamId'),'repoId',json_extract_path_text(payload::json,'operation','repoId')))::text END AS payload FROM sync_conflicts WHERE team_id=$1 AND conflict_id=ANY($2)`,
             [this.teamId, [...missing]],
           )
         ).rows,

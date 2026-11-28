@@ -687,6 +687,7 @@ test("verified checkpoint loads new site and explicit recovery, preserving unack
 test("tampered checkpoint metadata/state, incompatible history, pending hash and missing image preserve last C/P/L", async () => {
   for (const fault of [
     "hash",
+    "sum",
     "state",
     "counts",
     "identity",
@@ -721,11 +722,14 @@ test("tampered checkpoint metadata/state, incompatible history, pending hash and
       repo.blobs.set(file.oid, bytes);
       env.snapshotHash = digest(bytes);
     }
+    if (fault === "sum") env.resultSum = "0".repeat(64);
     if (fault === "hash") env.snapshotHash = "0".repeat(64);
     if (fault === "counts") env.counts.entities++;
     if (fault === "identity") env.teamId = "foreign";
     if (fault === "parent") env.atCommit = genesis;
-    if (["hash", "state", "counts", "identity", "parent"].includes(fault))
+    if (
+      ["hash", "sum", "state", "counts", "identity", "parent"].includes(fault)
+    )
       repo.blobs.set(event.oid, Buffer.from(canonical(env)));
     const foreign =
       fault === "foreign"
