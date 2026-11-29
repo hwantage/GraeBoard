@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-export const SQLITE_VERSION = 35;
+export const SQLITE_VERSION = 36;
 export const baseSql = readFileSync(
   new URL("./sqlite/029-base.sql", import.meta.url),
   "utf8",
@@ -53,6 +53,13 @@ export const calendarReminderChecksum = createHash("sha256")
 // v35 only adds: an entry's start time and reminder, the address each
 // person's reminders are pushed to and the reminders already sent. It
 // converts no stored row, so `npm run migrate` upgrades a v34 database.
+const conflictBodySql = readFileSync(
+  new URL("./sqlite/036-conflict-bodies.sql", import.meta.url),
+  "utf8",
+);
+export const conflictBodyChecksum = createHash("sha256")
+  .update(conflictBodySql)
+  .digest("hex");
 const migrations = [
   { version: 30, sql: syncSql, checksum: syncChecksum },
   { version: 31, sql: keySql, checksum: keyChecksum },
@@ -68,6 +75,11 @@ const migrations = [
     version: 35,
     sql: calendarReminderSql,
     checksum: calendarReminderChecksum,
+  },
+  {
+    version: 36,
+    sql: conflictBodySql,
+    checksum: conflictBodyChecksum,
   },
 ];
 const latestChecksum = migrations.at(-1).checksum;
@@ -114,7 +126,7 @@ export function sqliteVersion(db) {
 }
 export function assertSqliteHistory(db, { version = SQLITE_VERSION } = {}) {
   if (
-    ![30, 31, 32, 33, 34, 35].includes(version) ||
+    ![30, 31, 32, 33, 34, 35, 36].includes(version) ||
     sqliteVersion(db) !== version
   )
     throw new Error(
@@ -159,7 +171,7 @@ export function migrateSqlite(
     assertSqliteIntegrity(db);
     return { from, to: from, applied: false };
   }
-  if (![0, 29, 30, 31, 32, 33, 34].includes(from))
+  if (![0, 29, 30, 31, 32, 33, 34, 35].includes(from))
     throw new Error(`Unsupported SQLite version ${from}; data preserved`);
   if (from === 0) {
     if (

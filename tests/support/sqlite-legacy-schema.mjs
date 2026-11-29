@@ -13,6 +13,7 @@ const LEGACY = {
 const LEGACY_SCOPE = { sheetClone: "report", sheetCloneMemo: "reportMemo" };
 export function revertToV33(db) {
   db.exec(`
+    ALTER TABLE sync_conflicts DROP COLUMN body_state;
     DROP INDEX calendar_entries_reminder_idx;
     DROP TABLE calendar_reminder_sends;
     DROP TABLE push_addresses;

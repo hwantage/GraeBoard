@@ -464,10 +464,16 @@ function installTeamSyncRoutes(
       409,
       "정리·백업 작업을 먼저 완료하세요.",
     );
+    requireThat(
+      req.body.target === undefined || [5, 6].includes(req.body.target),
+      400,
+      "전환 대상은 프로토콜 5 또는 6입니다.",
+    );
     const result = await sync.get(teamId).upgrade({
       expectedHead: req.body.expectedHead,
       expectedHash: req.body.expectedHash,
       peersStopped: req.body.peersStopped,
+      target: req.body.target,
     });
     sync.clear(teamId);
     res.json(result);
@@ -563,7 +569,7 @@ function installTeamSyncRoutes(
         ? [conflictId]
         : db
             .prepare(
-              `SELECT conflict_id FROM sync_conflicts WHERE team_id=? AND conflict_id>?${page.status === "all" ? "" : page.status === "resolved" ? " AND resolution IS NOT NULL" : " AND resolution IS NULL"} ORDER BY conflict_id LIMIT ?`,
+              `SELECT conflict_id FROM sync_conflicts WHERE team_id=? AND body_state='full' AND conflict_id>?${page.status === "all" ? "" : page.status === "resolved" ? " AND resolution IS NOT NULL" : " AND resolution IS NULL"} ORDER BY conflict_id LIMIT ?`,
             )
             .all(id(req), page.after, CONFLICT_PAGE_SIZE + 1)
             .map((row) => row.conflict_id),
@@ -573,7 +579,7 @@ function installTeamSyncRoutes(
       conflicts = db
         .prepare(
           conflictId
-            ? "SELECT payload FROM sync_conflicts WHERE team_id=? AND conflict_id=?"
+            ? "SELECT payload FROM sync_conflicts WHERE team_id=? AND conflict_id=? AND body_state='full'"
             : CONFLICT_SUMMARIES,
         )
         .all(

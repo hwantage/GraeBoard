@@ -13,7 +13,7 @@ export type SyncStatus = {
   canReconnect?: boolean;
   canonicalHead?: string | null;
   canonicalHash?: string | null;
-  protocol?: 1 | 2;
+  protocol?: 1 | 2 | 3 | 4 | 5 | 6;
   receiptCapacity?: {
     bytes: number;
     limitBytes: number;

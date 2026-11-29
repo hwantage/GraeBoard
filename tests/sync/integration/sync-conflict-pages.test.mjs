@@ -169,15 +169,15 @@ test(
       const insert = async (id, resolution) => {
         if (site === "internal")
           f.db
-            .prepare("INSERT INTO sync_conflicts VALUES(?,?,?,?,?)")
+            .prepare(
+              "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES(?,?,?,?,?)",
+            )
             .run(f.teamId, id, id, "unread payload", resolution);
         else
-          await pgQuery("INSERT INTO sync_conflicts VALUES($1,$2,$2,$3,$4)", [
-            f.teamId,
-            id,
-            "unread payload",
-            resolution,
-          ]);
+          await pgQuery(
+            "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES($1,$2,$2,$3,$4)",
+            [f.teamId, id, "unread payload", resolution],
+          );
       };
       const remove = async (id) => {
         if (site === "internal")
@@ -213,18 +213,16 @@ test(
       return { id, payload: JSON.stringify(payload) };
     });
     for (const { id, payload } of largeRows)
-      await pgQuery("INSERT INTO sync_conflicts VALUES($1,$2,$2,$3,NULL)", [
-        f.teamId,
-        id,
-        payload,
-      ]);
+      await pgQuery(
+        "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES($1,$2,$2,$3,NULL)",
+        [f.teamId, id, payload],
+      );
     // A malformed later payload makes accidental parsing of the next page
     // fail deterministically, independent of the test machine's speed.
-    await pgQuery("INSERT INTO sync_conflicts VALUES($1,$2,$2,$3,NULL)", [
-      f.teamId,
-      "zz-large-c",
-      "unread payload",
-    ]);
+    await pgQuery(
+      "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES($1,$2,$2,$3,NULL)",
+      [f.teamId, "zz-large-c", "unread payload"],
+    );
     const first = ok(await f.outside(prefix + "?status=open&after=page-074"));
     assert.deepEqual(
       first.conflicts.map((c) => c.conflictId),
@@ -266,11 +264,10 @@ test(
       payload.operation.changes[0].base.payload.value = mediumValue;
       payload.operation.changes[0].desired.value = mediumValue;
       Object.values(payload.current)[0].payload.value = mediumValue;
-      await pgQuery("INSERT INTO sync_conflicts VALUES($1,$2,$2,$3,NULL)", [
-        f.teamId,
-        id,
-        JSON.stringify(payload),
-      ]);
+      await pgQuery(
+        "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES($1,$2,$2,$3,NULL)",
+        [f.teamId, id, JSON.stringify(payload)],
+      );
     }
     const mediumPage = ok(
       await f.outside(prefix + "?status=open&after=" + largeRows[1].id),

@@ -18,6 +18,60 @@ import { restoreDatabase } from "../../scripts/transfer/restore.mjs";
 import { checkWorkbookArchive } from "../../server/transfer/archive.mjs";
 import ExcelJS from "exceljs";
 
+test("v35 충돌을 담은 SQLite 백업은 복구 때 원문과 기존 버전을 보존한다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "weekly-backup-v35-"));
+  const source = join(dir, "source.sqlite"),
+    target = join(dir, "restored.sqlite");
+  const db = openDatabase(source);
+  try {
+    db.exec(
+      "ALTER TABLE sync_conflicts DROP COLUMN body_state; DELETE FROM schema_migrations WHERE version=36; PRAGMA user_version=35",
+    );
+    db.prepare("INSERT INTO teams VALUES(?,?,?)").run(
+      "legacy",
+      "백업",
+      json(DEFAULT_SETTINGS),
+    );
+    const payload = JSON.stringify({
+      conflictId: "c",
+      operation: { teamId: "legacy" },
+      resolution: "r",
+    });
+    db.prepare("INSERT INTO sync_conflicts VALUES(?,?,?,?,?)").run(
+      "legacy",
+      "c",
+      "c",
+      payload,
+      "r",
+    );
+    const archive = join(dir, "old.sqlite");
+    backupDatabase(source, archive, {
+      slideFilesDir: join(dir, "slides-src"),
+      documentImagesDir: join(dir, "images-src"),
+    });
+    restoreDatabase(archive, target, {
+      slideFilesDir: join(dir, "slides"),
+      documentImagesDir: join(dir, "images"),
+    });
+    const restored = new DatabaseSync(target);
+    try {
+      assert.equal(
+        restored.prepare("PRAGMA user_version").get().user_version,
+        35,
+      );
+      assert.equal(
+        restored.prepare("SELECT payload FROM sync_conflicts").get().payload,
+        payload,
+      );
+    } finally {
+      restored.close();
+    }
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("실행 중 WAL 데이터베이스의 백업을 복구하고 기존 파일은 덮어쓰지 않는다", () => {
   const dir = mkdtempSync(join(tmpdir(), "weekly-backup-")),
     src = join(dir, "source.sqlite"),

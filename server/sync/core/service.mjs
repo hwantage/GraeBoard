@@ -1,4 +1,4 @@
-import { upgradeState } from "./versions.mjs";
+import { pruningManifest, upgradeState } from "./versions.mjs";
 import {
   assertStateCapacity,
   assertStateCapacityFrom,
@@ -27,6 +27,7 @@ import {
   supportedVersion,
   PROTOCOL,
   ROW_PROTOCOL,
+  PRUNED_PROTOCOL,
   SPLIT_PROTOCOL,
 } from "./protocol.mjs";
 import { withSyncOperationCache } from "./sync-operation-cache.mjs";
@@ -131,7 +132,7 @@ export class SyncService {
     // keep their commit/count throughput; one large atomic command stays whole.
     maxRunBytes = Infinity,
     maxOperations = 50,
-    maxProtocol = ROW_PROTOCOL,
+    maxProtocol = PRUNED_PROTOCOL,
     stateLimits = { maxBytes: Infinity, maxEntities: Infinity },
     maxSnapshotDecodedBytes = SYNC_SNAPSHOT_MAX_BYTES,
     snapshotDecoder = (bytes) =>
@@ -160,7 +161,10 @@ export class SyncService {
     });
     this.snapshotEncoder = (value) =>
       encodeSnapshot(value, {
-        maxDecodedBytes: maxSnapshotDecodedBytes,
+        maxDecodedBytes:
+          protocolVersion(value.state) === PRUNED_PROTOCOL
+            ? Math.min(maxSnapshotDecodedBytes, SYNC_SNAPSHOT_MAX_BYTES)
+            : maxSnapshotDecodedBytes,
       });
     this.running = null;
     this.sizes = new WeakMap();
@@ -263,7 +267,7 @@ export class SyncService {
     const paths = new Set(previous.files.map((f) => f.path));
     return commit.files.filter((f) => !paths.has(f.path));
   }
-  async receive(link, observedHead, useCheckpoint = false) {
+  async receive(link, observedHead, useCheckpoint = false, state = null) {
     const head =
       observedHead === undefined
         ? await this.transport.readHead()
@@ -289,7 +293,6 @@ export class SyncService {
     if (chain.length) this.mark("readChain", { commits: chain.length });
     // C is read only for a commit that cannot be applied to a slice of it; an
     // unchanged head needs no canonical state at all.
-    let state = null;
     const whole = async () => {
       if (!state) {
         state = await this.store.readState({ mark: this.mark });
@@ -475,15 +478,22 @@ export class SyncService {
               "SYNC_TRANSITION_PENDING",
               "Pause this writer before accepting a protocol transition",
             );
+          const pruning = envelope.protocol === PRUNED_PROTOCOL;
           if (
-            protocolVersion(state) !== PROTOCOL ||
-            // History may hold a transition to protocol 4; new ones go to 5.
-            ![SPLIT_PROTOCOL, ROW_PROTOCOL].includes(envelope.protocol) ||
+            protocolVersion(state) !== (pruning ? ROW_PROTOCOL : PROTOCOL) ||
+            ![SPLIT_PROTOCOL, ROW_PROTOCOL, PRUNED_PROTOCOL].includes(
+              envelope.protocol,
+            ) ||
             envelope.reducer !== envelope.protocol ||
-            envelope.fromProtocol !== PROTOCOL ||
+            envelope.fromProtocol !== protocolVersion(state) ||
             envelope.previousHash !== stateHash(state) ||
             !snapshotPath(envelope.path) ||
-            !snapshotPath(envelope.previousPath)
+            (pruning
+              ? added.length !== 2 ||
+                !added.some((file) => file.path === envelope.path) ||
+                envelope.previousPath !== undefined ||
+                envelope.previousSnapshotHash !== undefined
+              : !snapshotPath(envelope.previousPath))
           )
             throw new ProtocolError(
               "SYNC_VERSION",
@@ -503,29 +513,45 @@ export class SyncService {
               commit.oid,
               envelope.path,
             ),
-            previousBytes = await this.transport.readFile(
-              commit.oid,
-              envelope.previousPath,
-            );
+            previousBytes = pruning
+              ? null
+              : await this.transport.readFile(
+                  commit.oid,
+                  envelope.previousPath,
+                );
           if (
             digest(bytes) !== envelope.snapshotHash ||
-            digest(previousBytes) !== envelope.previousSnapshotHash
+            (!pruning &&
+              digest(previousBytes) !== envelope.previousSnapshotHash)
           )
             throw new ProtocolError(
               "SYNC_INTEGRITY",
               "Protocol transition snapshot checksum mismatch",
             );
           const bundle = protocolValidation(() => this.snapshotDecoder(bytes)),
-            previous = protocolValidation(() =>
-              this.snapshotDecoder(previousBytes),
-            );
+            previous = pruning
+              ? null
+              : protocolValidation(() => this.snapshotDecoder(previousBytes));
+          if (pruning) {
+            protocolValidation(() => validateSnapshot(state, this.identity));
+            const manifest = pruningManifest(state);
+            if (
+              envelope.pruning?.count !== manifest.count ||
+              envelope.pruning?.hash !== manifest.hash
+            )
+              throw new ProtocolError(
+                "SYNC_INTEGRITY",
+                "Conflict pruning manifest mismatch",
+              );
+          }
           const expected = protocolValidation(() =>
             upgradeState(state, envelope.protocol),
           );
           if (
             bundle.atCommit !== parent ||
-            previous.atCommit !== parent ||
-            stateHash(previous.state) !== envelope.previousHash ||
+            (previous &&
+              (previous.atCommit !== parent ||
+                stateHash(previous.state) !== envelope.previousHash)) ||
             stateHash(expected) !== envelope.resultHash ||
             stateHash(bundle.state) !== envelope.resultHash
           )
@@ -1022,7 +1048,7 @@ export class SyncService {
     }
     return this.transport.verifyReachable(head, peerHead);
   }
-  // `target` is protocol 5. Protocol 4 remains only so its history and tests
+  // Protocol 5 remains the default. Protocol 4 stays supported so its history and tests
   // replay; the routes and the CLI never ask for it.
   async upgrade({
     expectedHead,
@@ -1030,8 +1056,10 @@ export class SyncService {
     peersStopped,
     target = ROW_PROTOCOL,
   } = {}) {
+    const source = target === PRUNED_PROTOCOL ? ROW_PROTOCOL : PROTOCOL;
     if (
-      ![SPLIT_PROTOCOL, ROW_PROTOCOL].includes(target) ||
+      ![SPLIT_PROTOCOL, ROW_PROTOCOL, PRUNED_PROTOCOL].includes(target) ||
+      target > this.maxProtocol ||
       peersStopped !== true ||
       !/^[a-f0-9]{40}$/.test(expectedHead || "") ||
       !/^[a-f0-9]{64}$/.test(expectedHash || "")
@@ -1042,6 +1070,7 @@ export class SyncService {
         ),
         { status: 400, code: "SYNC_UPGRADE_CONFIRMATION" },
       );
+    if (target === PRUNED_PROTOCOL) await this.store.assertPruningStorage?.();
     const owner = "upgrade:" + randomUUID();
     if (!(await this.store.acquire(owner))) return { busy: true };
     try {
@@ -1092,7 +1121,7 @@ export class SyncService {
           event.kind !== "transition" ||
           event.protocol !== target ||
           event.reducer !== target ||
-          event.fromProtocol !== PROTOCOL ||
+          event.fromProtocol !== source ||
           event.parent !== expectedHead ||
           event.previousHash !== expectedHash
         )
@@ -1131,19 +1160,27 @@ export class SyncService {
           { status: 409, code: "SYNC_TRANSITION_PENDING" },
         );
       if (remoteHead !== expectedHead) {
-        await publishedTransition();
-        const received = await this.receive(link, remoteHead),
-          receivedState = await this.store.readState();
+        const event = await publishedTransition();
+        const received = await this.receive(link, remoteHead, false, state);
+        if (received.canonical_head !== remoteHead)
+          throw new Error("Protocol transition has not been applied");
         return {
           head: received.canonical_head,
-          stateHash: stateHash(receivedState),
-          protocol: protocolVersion(receivedState),
-          reducer: protocolVersion(receivedState),
+          stateHash: event.resultHash,
+          protocol: target,
+          reducer: target,
           upgraded: true,
           received: true,
         };
       }
-      if (protocolVersion(state) !== PROTOCOL)
+      if (
+        target === PRUNED_PROTOCOL &&
+        ![source, target].includes(protocolVersion(state))
+      )
+        throw new Error(
+          "Conflict pruning requires the confirmed protocol 5 head",
+        );
+      if (protocolVersion(state) !== source)
         return {
           head: expectedHead,
           stateHash: expectedHash,
@@ -1159,23 +1196,31 @@ export class SyncService {
       const path = "snapshots/" + randomUUID() + ".json.gz",
         previousPath = "snapshots/" + randomUUID() + ".json.gz",
         bytes = this.snapshotEncoder({ atCommit: expectedHead, state: next }),
-        previousBytes = this.snapshotEncoder({ atCommit: expectedHead, state }),
+        previousBytes =
+          target === PRUNED_PROTOCOL
+            ? null
+            : this.snapshotEncoder({ atCommit: expectedHead, state }),
         envelope = {
           protocol: target,
           reducer: target,
           kind: "transition",
-          fromProtocol: PROTOCOL,
+          fromProtocol: source,
           parent: expectedHead,
           previousHash: expectedHash,
+          ...(target === PRUNED_PROTOCOL && {
+            pruning: pruningManifest(state),
+          }),
           resultHash: stateHash(next),
           path,
-          previousPath,
           snapshotHash: digest(bytes),
-          previousSnapshotHash: digest(previousBytes),
+          ...(previousBytes && {
+            previousPath,
+            previousSnapshotHash: digest(previousBytes),
+          }),
         };
       const oid = await this.transport.createCandidate(expectedHead, {
         [path]: bytes,
-        [previousPath]: previousBytes,
+        ...(previousBytes && { [previousPath]: previousBytes }),
         ["events/" + randomUUID() + ".json"]: canonical(envelope),
       });
       if (!(await this.transport.publish(oid, expectedHead)))
@@ -1185,7 +1230,7 @@ export class SyncService {
           ),
           { status: 409, code: "SYNC_PUBLICATION_CONFLICT" },
         );
-      const received = await this.receive(link, oid);
+      const received = await this.receive(link, oid, false, state);
       return {
         head: received.canonical_head,
         stateHash: envelope.resultHash,

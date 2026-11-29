@@ -7,6 +7,7 @@ export function upgradeArguments(args) {
     "url",
     "team",
     "cookie-file",
+    "target",
     "expected-head",
     "expected-hash",
   ]);
@@ -18,6 +19,8 @@ export function upgradeArguments(args) {
       options[name] = args[++i];
     else throw new Error("알 수 없거나 값이 없는 옵션: " + args[i]);
   }
+  if (options.target && !["5", "6"].includes(options.target))
+    throw new Error("--target must be 5 or 6");
   const url = new URL(options.url);
   if (
     !["http:", "https:"].includes(url.protocol) ||
@@ -71,6 +74,7 @@ export async function runUpgrade(
             expectedHead: options["expected-head"],
             expectedHash: options["expected-hash"],
             peersStopped: true,
+            ...(options.target && { target: Number(options.target) }),
           }),
         }
       : {}),

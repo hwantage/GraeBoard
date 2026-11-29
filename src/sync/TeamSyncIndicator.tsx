@@ -154,6 +154,9 @@ export default function TeamSyncIndicator({
       </button>
       {conflictsOpen && (
         <SyncConflictBox
+          key={status?.protocol}
+          retainsHistory={status?.protocol !== 6}
+          openCount={status?.protocol === 6 ? status.conflicts : undefined}
           teamId={teamId}
           people={people}
           onClose={() => setConflictsOpen(false)}

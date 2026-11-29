@@ -69,6 +69,24 @@ export const teamConflictSummariesMigration = (() => {
     checksum: createHash("sha256").update(sql).digest("hex"),
   };
 })();
+const conflictBodySql = readFileSync(
+  new URL("./postgres/005-team-conflict-bodies.sql", import.meta.url),
+  "utf8",
+);
+export const teamConflictBodiesMigration = {
+  version: 5,
+  sql: conflictBodySql,
+  checksum: createHash("sha256").update(conflictBodySql).digest("hex"),
+};
+async function applyTeamConflictBodies(client, from) {
+  if (from >= 5) return;
+  await client.query("SET LOCAL search_path TO graeboard, pg_catalog");
+  await client.query(teamConflictBodiesMigration.sql);
+  await client.query("INSERT INTO schema_migrations VALUES('team',5,$1,$2)", [
+    teamConflictBodiesMigration.checksum,
+    new Date().toISOString(),
+  ]);
+}
 async function applyTeamConflictSummaries(client, from) {
   if (from >= 4) return;
   await client.query("SET LOCAL search_path TO graeboard, pg_catalog");
@@ -215,13 +233,14 @@ export async function migratePostgres(
         if (identity?.team_id !== teamId)
           throw new Error("PostgreSQL team identity mismatch");
       }
-      if (scope === "team" && from < 4) {
+      if (scope === "team" && from < 5) {
         await applyTeamMaintenance(client, from);
         const conversion = await applyTeamSheetClones(client, from, {
           existing: true,
           convert,
         });
         await applyTeamConflictSummaries(client, from);
+        await applyTeamConflictBodies(client, from);
         await afterDdl?.(client);
         await client.query(dryRun ? "ROLLBACK" : "COMMIT");
         begun = false;
@@ -229,10 +248,10 @@ export async function migratePostgres(
           engine: "postgres",
           scope,
           from,
-          to: 4,
+          to: 5,
           applied: !dryRun,
           dryRun,
-          checksum: teamConflictSummariesMigration.checksum,
+          checksum: teamConflictBodiesMigration.checksum,
           ...(conversion ? { conversion } : {}),
         };
       }
@@ -300,6 +319,7 @@ export async function migratePostgres(
       await applyTeamMaintenance(client, 1);
       await applyTeamSheetClones(client, 2, { existing: false });
       await applyTeamConflictSummaries(client, 3);
+      await applyTeamConflictBodies(client, 3);
     } else await applyAccessTokens(client, "control");
     await afterDdl?.(client);
     await client.query(dryRun ? "ROLLBACK" : "COMMIT");
@@ -308,12 +328,12 @@ export async function migratePostgres(
       engine: "postgres",
       scope,
       from: 0,
-      to: scope === "team" ? 4 : 2,
+      to: scope === "team" ? 5 : 2,
       applied: !dryRun,
       dryRun,
       checksum:
         scope === "team"
-          ? teamConflictSummariesMigration.checksum
+          ? teamConflictBodiesMigration.checksum
           : accessTokenMigrations.control.checksum,
     };
   } catch (error) {
@@ -384,17 +404,18 @@ async function migrateSite(
       });
       if (teamVersion < 3) await afterDdl?.(client);
       await applyTeamConflictSummaries(client, teamVersion);
-      if (teamVersion < 4) await afterDdl?.(client);
+      await applyTeamConflictBodies(client, teamVersion);
+      if (teamVersion < 5) await afterDdl?.(client);
       await client.query(dryRun ? "ROLLBACK" : "COMMIT");
       return {
         engine: "postgres",
         scope: "site",
         from,
         to: 3,
-        applied: (from < 3 || teamVersion < 4) && !dryRun,
+        applied: (from < 3 || teamVersion < 5) && !dryRun,
         dryRun,
         teamFrom: teamVersion,
-        teamTo: 4,
+        teamTo: 5,
         ...(conversion ? { conversion } : {}),
       };
     }
@@ -452,6 +473,7 @@ async function migrateSite(
       convert,
     });
     await applyTeamConflictSummaries(client, teamVersion || 3);
+    await applyTeamConflictBodies(client, teamVersion || 3);
     await afterDdl?.(client);
     await client.query(dryRun ? "ROLLBACK" : "COMMIT");
     return {
@@ -462,7 +484,7 @@ async function migrateSite(
       applied: !dryRun,
       dryRun,
       teamFrom: teamVersion,
-      teamTo: 4,
+      teamTo: 5,
       ...(conversion ? { conversion } : {}),
     };
   } catch (error) {
