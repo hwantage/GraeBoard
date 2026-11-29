@@ -1,12 +1,12 @@
 {
   "repository": "https://github.com/hwantage/CanvaSlide.git",
-  "commit": "736812696fd0a6ecf29c19214a514149e361c014",
-  "version": "0.8.1",
+  "commit": "b52d4e92e2f8863448b57155edb360ab055cd92f",
+  "version": "0.8.2",
   "pnpm": "11.24.0",
   "bundle": {
-    "buildId": "736812696fd0-60971cea6f49",
-    "url": "https://raw.githubusercontent.com/hwantage/GraeBoard/canvaslide-editor/bundles/736812696fd0-60971cea6f49.tar.gz",
-    "bytes": 9444615,
-    "sha256": "d1d577b1d12b78b19105839439bd2941aae047f3d265147ef490dd1dc9713b31"
+    "buildId": "b52d4e92e2f8-60971cea6f49",
+    "url": "https://raw.githubusercontent.com/hwantage/GraeBoard/canvaslide-editor/bundles/b52d4e92e2f8-60971cea6f49.tar.gz",
+    "bytes": 9444593,
+    "sha256": "a2123ee98a4915f803175b8b07093195fba302c56cf1923ae01c7accd21e2dda"
   }
 }
