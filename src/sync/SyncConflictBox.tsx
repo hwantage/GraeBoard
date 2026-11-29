@@ -183,7 +183,7 @@ export default function SyncConflictBox({
             Object.entries(kept).filter(([id]) => ids.has(id)),
           ),
         );
-        if (editing && !ids.has(editing)) {
+        if (editing && !ids.has(editing) && !after) {
           setEditing("");
           setDraft("");
         }

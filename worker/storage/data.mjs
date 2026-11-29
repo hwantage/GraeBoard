@@ -987,6 +987,7 @@ export class DataSession {
         ) &&
         operation.writerEpoch === link.writer_epoch &&
         !operation.objects.length &&
+        !operation.resolves?.length &&
         !rest.length &&
         previous.entity === change.entity &&
         previous.action === "edit" &&

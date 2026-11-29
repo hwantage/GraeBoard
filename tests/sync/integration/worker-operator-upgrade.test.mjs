@@ -263,14 +263,17 @@ test(
     });
     assert.equal(replay.head, published.head);
     assert.equal(replay.upgraded, false);
+    let pruneAttempts = 0;
+    f.db.function("observe_prune", () => ++pruneAttempts);
     f.db.exec(
-      "CREATE TEMP TRIGGER fail_prune BEFORE UPDATE ON sync_conflicts WHEN NEW.body_state='pruned' BEGIN SELECT RAISE(ABORT,'injected failure'); END",
+      "CREATE TEMP TRIGGER fail_prune BEFORE UPDATE ON sync_conflicts WHEN NEW.body_state='pruned' BEGIN SELECT observe_prune(); SELECT RAISE(ABORT,'injected failure'); END",
     );
     const failed = await inside(base + "/upgrade", {
       ...params,
       peersStopped: true,
     });
     assert.ok(failed.status >= 400);
+    assert.equal(pruneAttempts, 1);
     assert.equal(head(), params.expectedHead);
     assert.equal(hash(), params.expectedHash);
     f.db.exec("DROP TRIGGER temp.fail_prune");
@@ -480,5 +483,36 @@ test(
     } finally {
       await Promise.all([checkpointDb.end(), checkpointControl.end()]);
     }
+    const docPath = `/tasks/${tasks[0].id}/document`;
+    const saveDocument = async (site, markdown) =>
+      ok(
+        await site(
+          docPath,
+          {
+            operationId: randomUUID(),
+            expectedRevision: ok(await site(docPath)).revision,
+            markdown,
+          },
+          "PUT",
+        ),
+      );
+    await saveDocument(inside, "original line");
+    await f.settle();
+    await saveDocument(inside, "internal edit");
+    await saveDocument(outside, "external edit");
+    await f.drain();
+    await f.settle();
+    const [docConflict] = await list(outside, "open");
+    assert.ok(docConflict);
+    const resolvedOp = await resolve(outside, docConflict, "submitted");
+    await saveDocument(outside, "subsequent autosave");
+    await f.settle();
+    const finalState = await f.pgStore.readState(teamId);
+    assert.equal(finalState.conflicts[docConflict.opId].resolution, resolvedOp);
+    assert.equal(
+      finalState.conflicts[docConflict.opId].kind,
+      "resolved-pruned",
+    );
+    assert.equal(ok(await inside(docPath)).markdown, "subsequent autosave");
   },
 );
