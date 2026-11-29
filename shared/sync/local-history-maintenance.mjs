@@ -6,7 +6,7 @@ import { requireThat } from "../http/http-error.js";
 const MAX_ROWS = 500,
   MAX_BYTES = 10 * 1024 * 1024;
 const query = (sql, values = []) => ({ sql, values });
-function references(operation, protectedIds) {
+export function addProtectedOperationIds(operation, protectedIds) {
   protectedIds.add(operation.opId);
   for (const id of [
     ...(operation.dependsOn || []),
@@ -44,7 +44,10 @@ function* protectedOperations(teamId) {
     );
     for (const row of rows.rows) {
       const value = JSON.parse(row.payload);
-      references(table === "sync_conflicts" ? value.operation : value, ids);
+      addProtectedOperationIds(
+        table === "sync_conflicts" ? value.operation : value,
+        ids,
+      );
     }
   }
   return ids;
