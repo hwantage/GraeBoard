@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { createApp } from "./app.mjs";
+import { SqliteDatabase } from "./storage/sqlite.mjs";
+import { pruneExpiredTeamHistory } from "../shared/sync/team-history-retention.mjs";
 const port = Number(process.env.PORT || 4310),
   host = process.env.HOST || "127.0.0.1";
 const app = createApp();
@@ -31,6 +33,21 @@ const server = TLS_CERT_FILE
   : app.listen(port, host, () =>
       console.log(`GraeBoard: ${scheme}://${host}:${server.address().port}`),
     );
+const retentionTeam = process.env.GRAEBOARD_HISTORY_RETENTION_TEAM_ID;
+let retentionTimer;
+if (retentionTeam) {
+  const database = new SqliteDatabase(app.locals.db);
+  const tick = () => {
+    try {
+      pruneExpiredTeamHistory(database, retentionTeam);
+    } catch (error) {
+      console.error("GraeBoard team history retention failed", error.message);
+    }
+  };
+  server.once("listening", tick);
+  retentionTimer = setInterval(tick, 60000);
+  retentionTimer.unref();
+}
 let stopping = false;
 server.prependListener("request", (_request, response) => {
   response.once("finish", () => {
@@ -42,6 +59,7 @@ server.prependListener("request", (_request, response) => {
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  clearInterval(retentionTimer);
   const configuredTimeout = Number(process.env.GRAEBOARD_SHUTDOWN_TIMEOUT_MS);
   const timeoutMs =
     Number.isFinite(configuredTimeout) &&

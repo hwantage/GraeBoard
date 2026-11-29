@@ -31,6 +31,7 @@ const syncDatabase = (env, profile) =>
   databaseFor(env, profile, { statementTimeout: SYNC_STATEMENT_TIMEOUT_MS });
 import { profiles, profileFor } from "../../shared/sync/sync-profiles.js";
 import { assert } from "../control/access.mjs";
+import { pruneExpiredTeamHistory } from "../../shared/sync/team-history-retention.mjs";
 import { refreshDirectory } from "./directory.mjs";
 import { syncTeamSlides } from "./sync-slides.mjs";
 import { isExcluded } from "../../server/sync/core/retention.mjs";
@@ -389,6 +390,24 @@ export async function scheduled(env) {
       ).rows,
   );
   for (const team of teams) {
+    if (
+      team.status === "active" &&
+      team.id === env.GRAEBOARD_HISTORY_RETENTION_TEAM_ID
+    ) {
+      try {
+        const database = databaseFor(
+          env,
+          profileFor(env, team.profile_id, team.id),
+        );
+        await pruneExpiredTeamHistory(database, team.id);
+      } catch (error) {
+        console.error(
+          "GraeBoard team history retention failed",
+          team.id,
+          error.code || error.name,
+        );
+      }
+    }
     try {
       await runTeam(env, profileFor(env, team.profile_id, team.id), {
         respectPublishWindow: true,
