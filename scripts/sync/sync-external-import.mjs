@@ -19,6 +19,7 @@ import {
   protocolVersion,
   stateHash,
 } from "../../server/sync/core/protocol.mjs";
+import { pruningManifest } from "../../server/sync/core/versions.mjs";
 import { materialize } from "../../worker/sync/materialize.mjs";
 import { R2ImageStore } from "../../worker/documents/images.mjs";
 import { profileFor, siteTeamId } from "../../shared/sync/sync-profiles.js";
@@ -487,7 +488,13 @@ export async function upgradeExternalTeam(settings, options = {}) {
 export async function upgradeTeam(
   env,
   profile,
-  { execute = false, expectedHead, expectedHash, log = console.log } = {},
+  {
+    execute = false,
+    expectedHead,
+    expectedHash,
+    target,
+    log = console.log,
+  } = {},
 ) {
   const teamId = profile.teamId,
     db = databaseFor(env, profile);
@@ -501,26 +508,41 @@ export async function upgradeTeam(
   });
   await transport.check();
   const link = await db.readLink(teamId);
-  let state = await db.readState(teamId);
-  const status = {
-    teamId,
-    profileId: profile.profileId,
-    repository: profile.repository,
-    head: await transport.readHead(),
-    mode: link?.mode || "none",
-    protocol: protocolVersion(state),
-    expectedHead: link?.canonical_head || null,
-    expectedHash: stateHash(state),
-    installationMatches: link?.installation_id === env.INSTALLATION_ID,
-    pending: (await db.readPending(teamId)).length,
-    conflicts: Object.values(state.conflicts).filter(
-      (conflict) => !conflict.resolution,
-    ).length,
-    execute,
-  };
-  log(JSON.stringify(status));
-  state = null; // Release the preview before the leased service loads the full state.
-  if (!execute) return status;
+  if (!execute) {
+    const state = await db.readState(teamId);
+    const status = {
+      teamId,
+      profileId: profile.profileId,
+      repository: profile.repository,
+      head: await transport.readHead(),
+      mode: link?.mode || "none",
+      protocol: protocolVersion(state),
+      expectedHead: link?.canonical_head || null,
+      expectedHash: stateHash(state),
+      ...(target === 6 &&
+        protocolVersion(state) === 5 && { pruning: pruningManifest(state) }),
+      installationMatches: link?.installation_id === env.INSTALLATION_ID,
+      pending: Number(
+        (
+          await db.withTeamTransaction(
+            teamId,
+            (tx) =>
+              tx.query(
+                "SELECT count(*) AS n FROM sync_outbox WHERE team_id=$1 AND status<>'acknowledged'",
+                [teamId],
+              ),
+            { readOnly: true },
+          )
+        ).rows[0].n,
+      ),
+      conflicts: Object.values(state.conflicts).filter(
+        (conflict) => !conflict.resolution,
+      ).length,
+      execute,
+    };
+    log(JSON.stringify(status));
+    return status;
+  }
   // The same preconditions the hosted route and the service enforce, checked
   // here first so a wrong settings file or a running site changes nothing.
   if (link?.mode !== "paused")
@@ -555,6 +577,7 @@ export async function upgradeTeam(
     expectedHead,
     expectedHash,
     peersStopped: true,
+    target,
   });
   log(JSON.stringify(result));
   return result;
@@ -629,6 +652,7 @@ export async function main(args = process.argv.slice(2)) {
       execute: { type: "boolean" },
       "expected-head": { type: "string" },
       "expected-hash": { type: "string" },
+      target: { type: "string" },
       publish: { type: "boolean" },
       "defer-images": { type: "boolean" },
       "r2-bucket": { type: "string" },
@@ -650,9 +674,14 @@ export async function main(args = process.argv.slice(2)) {
     1
   )
     throw new Error("--images, --catch-up, --upgrade 중 하나만 지정하세요.");
+  if (values.target && !["5", "6"].includes(values.target))
+    throw new Error("--target must be 5 or 6");
   if (
     !values.upgrade &&
-    (values.execute || values["expected-head"] || values["expected-hash"])
+    (values.execute ||
+      values.target ||
+      values["expected-head"] ||
+      values["expected-hash"])
   )
     throw new Error("전환 확인 옵션은 --upgrade와 함께 지정하세요.");
   if (
@@ -683,6 +712,7 @@ export async function main(args = process.argv.slice(2)) {
       execute: !!values.execute,
       expectedHead: values["expected-head"],
       expectedHash: values["expected-hash"],
+      target: values.target ? Number(values.target) : undefined,
       r2Bucket: values["r2-bucket"],
     });
     return;

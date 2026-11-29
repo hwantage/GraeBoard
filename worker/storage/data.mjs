@@ -12,6 +12,8 @@ import {
   protocolVersion,
   PROTOCOL,
   ROW_PROTOCOL,
+  PRUNED_PROTOCOL,
+  usesCloneRows,
   SPLIT_PROTOCOL,
 } from "../../server/sync/core/protocol.mjs";
 import pg from "pg";
@@ -77,7 +79,8 @@ function poolFor(binding, scope = "control", { site = false } = {}) {
           client.schemaVersion = postgresHistoryVersion(rows, migrationScope, {
             allowPreviousSite: true,
             // A v3 team keeps the bounded legacy list until its approved migration.
-            allowPreviousTeam: migrationScope === "team" && rows.length === 3,
+            allowPreviousTeam:
+              migrationScope === "team" && [3, 4].includes(rows.length),
           });
         }
       } catch (error) {
@@ -229,7 +232,7 @@ export class DataSession {
           [this.teamId],
         )
       ).rows[0];
-      this.rowMode =
+      this.rowMode = usesCloneRows(
         protocolVersion({
           entities: row?.payload
             ? {
@@ -238,7 +241,8 @@ export class DataSession {
                 },
               }
             : {},
-        }) === ROW_PROTOCOL;
+        }),
+      );
     }
     return this.rowMode;
   }
@@ -978,9 +982,12 @@ export class DataSession {
     return (row, operation) => {
       const [previous, ...rest] = operation.changes;
       return row.status === "pending" &&
-        [PROTOCOL, ROW_PROTOCOL].includes(operation.protocol) &&
+        [PROTOCOL, ROW_PROTOCOL, PRUNED_PROTOCOL].includes(
+          operation.protocol,
+        ) &&
         operation.writerEpoch === link.writer_epoch &&
         !operation.objects.length &&
+        !operation.resolves?.length &&
         !rest.length &&
         previous.entity === change.entity &&
         previous.action === "edit" &&
@@ -1069,7 +1076,7 @@ export class DataSession {
     // Protocol 4 splits the copy here; under protocol 5 the changes already
     // are its row records.
     const split = version === SPLIT_PROTOCOL ? splitSheetCloneRecord : null,
-      records = split || version === ROW_PROTOCOL;
+      records = split || usesCloneRows(version);
     if (split)
       for (const [id, change] of this.changes) {
         if (change.entity !== "sheetClone") continue;

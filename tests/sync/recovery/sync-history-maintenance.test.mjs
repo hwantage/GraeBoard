@@ -115,7 +115,7 @@ for (const engine of ["sqlite", "postgres"])
         { id: "latest" },
       ]);
       yield q(
-        "INSERT INTO sync_conflicts VALUES($1,'conflict','conflict-source',$2,NULL)",
+        "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES($1,'conflict','conflict-source',$2,NULL)",
         [f.teamId, canonical({ operation: operation(f, "conflict-source") })],
       );
       for (let i = 0; i < 1006; i++)

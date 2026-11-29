@@ -1138,6 +1138,40 @@ for (const site of ["internal", "external"] as const) {
   });
 }
 
+test("프로토콜 6 보관함은 미해결 목록만 조회한다", async ({ page }) => {
+  const bootstrap = await configuredBootstrap(page);
+  await page.route("**/api/bootstrap", (route) =>
+    route.fulfill({ json: bootstrap }),
+  );
+  await page.route(`**/api/teams/${teamId}/sync`, (route) =>
+    route.fulfill({
+      json: {
+        mode: "active",
+        protocol: 6,
+        pending: 0,
+        conflicts: 1,
+        canonicalHead: "head-1",
+      },
+    }),
+  );
+  const requests: string[] = [];
+  await page.route(`**/api/teams/${teamId}/sync/conflicts?*`, (route) => {
+    requests.push(
+      new URL(route.request().url()).searchParams.get("status") || "",
+    );
+    return route.fulfill({ json: { conflicts: [], next: null } });
+  });
+  await page.reload();
+  await page
+    .locator(".topbar")
+    .getByRole("button", { name: "충돌 보관함" })
+    .click();
+  const box = page.getByRole("dialog", { name: "충돌 보관함" });
+  await expect(box).toContainText("해결이 필요한 충돌이 없습니다.");
+  await expect(box.getByRole("tab", { name: "해결 내역" })).toHaveCount(0);
+  expect(requests).toEqual(["open"]);
+});
+
 test("외부 충돌 보관함에서 큰 사본을 포함한 겹치지 않은 항목 12개를 펼쳐도 화면이 유지된다", async ({
   page,
 }, testInfo) => {

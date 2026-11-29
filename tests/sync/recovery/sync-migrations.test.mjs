@@ -24,6 +24,7 @@ import {
   sheetCloneChecksum,
   sheetCloneSql,
   calendarReminderSql,
+  conflictBodyChecksum,
   calendarReminderChecksum,
 } from "../../../server/migrations/sqlite.mjs";
 import {
@@ -52,7 +53,9 @@ const CUTOVER_VERSION = 34;
 const ADDED = { calendar_entries: { start_time: null, reminders: null } };
 // node:sqlite rows have no prototype; a renamed column keeps its position.
 const renamed = (table, rows, version) =>
-  RENAMED[table] || (ADDED[table] && version >= 35)
+  RENAMED[table] ||
+  (ADDED[table] && version >= 35) ||
+  (table === "sync_conflicts" && version >= 36)
     ? rows.map((row) =>
         Object.assign(
           Object.create(null),
@@ -63,6 +66,9 @@ const renamed = (table, rows, version) =>
             ]),
           ),
           version >= 35 ? ADDED[table] : undefined,
+          table === "sync_conflicts" && version >= 36
+            ? { body_state: "full" }
+            : undefined,
         ),
       )
     : rows;
@@ -128,7 +134,7 @@ function shape(db) {
     .all();
 }
 
-test("v29 → v35 preserves all legacy rows, identities, revisions and references; new installation has the identical schema", () => {
+test("v29 → v36 preserves all legacy rows, identities, revisions and references; new installation has the identical schema", () => {
   const upgraded = legacy(),
     fresh = new DatabaseSync(":memory:");
   try {
@@ -299,7 +305,7 @@ test("CLI dry-run preserves original bytes and never creates a missing target; a
   }
 });
 
-test("released v30 upgrades atomically to v35, retaining the original migration checksum and all rows", () => {
+test("released v30 upgrades atomically to v36, retaining the original migration checksum and all rows", () => {
   const db = legacy();
   try {
     db.exec(syncSql);
@@ -340,7 +346,7 @@ test("released v30 upgrades atomically to v35, retaining the original migration 
   }
 });
 
-test("released v33 upgrades to v35 with every earlier checksum kept; an interrupted conversion keeps v33", () => {
+test("released v33 upgrades to v36 with every earlier checksum kept; an interrupted conversion keeps v33", () => {
   const db = legacy();
   try {
     db.exec(syncSql);
@@ -692,7 +698,7 @@ function released34(path = ":memory:") {
   return db;
 }
 
-test("v34 upgrades additively to v35 with npm run migrate: every row is kept, an interruption rolls back and the schema equals a new installation", () => {
+test("v34 upgrades additively to v36 with npm run migrate: every row is kept, an interruption rolls back and the schema equals a new installation", () => {
   const db = released34(),
     fresh = new DatabaseSync(":memory:");
   try {
@@ -702,7 +708,7 @@ test("v34 upgrades additively to v35 with npm run migrate: every row is kept, an
     const planned = migrateSqlite(db, { dryRun: true });
     assert.deepEqual(
       [planned.from, planned.to, planned.applied, planned.checksum],
-      [34, 35, false, calendarReminderChecksum],
+      [34, 36, false, conflictBodyChecksum],
     );
     assert.equal(sqliteVersion(db), 34);
     assert.deepEqual(contents(db), before);
@@ -721,7 +727,7 @@ test("v34 upgrades additively to v35 with npm run migrate: every row is kept, an
     const result = migrateSqlite(db);
     assert.deepEqual(
       [result.from, result.to, result.applied, result.checksum],
-      [34, 35, true, calendarReminderChecksum],
+      [34, 36, true, conflictBodyChecksum],
     );
     const after = contents(db);
     preserved(after, before, ["schema_migrations"]);
@@ -755,7 +761,7 @@ test("v34 upgrades additively to v35 with npm run migrate: every row is kept, an
   }
 });
 
-test("v34 startup preserves the database and names the migrate command; the CLI previews and applies v35", () => {
+test("v34 startup preserves the database and names the migrate command; the CLI previews and applies v36", () => {
   const dir = mkdtempSync(join(tmpdir(), "graeboard-v34-startup-")),
     path = join(dir, "existing.sqlite");
   let db = released34(path);
@@ -788,7 +794,7 @@ test("v34 startup preserves the database and names the migrate command; the CLI 
       (({ from, to, applied }) => ({ from, to, applied }))(
         JSON.parse(preview.stdout),
       ),
-      { from: 34, to: 35, applied: false },
+      { from: 34, to: 36, applied: false },
     );
     assert.deepEqual(readFileSync(path), bytes);
     const applied = cli();

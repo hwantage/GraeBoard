@@ -206,24 +206,28 @@ test("T11 local cleanup protects shared, pending, conflicting, recent and unarch
     after: { [entityId("document", visible.key)]: changed },
   });
   f.store.enqueue(operation);
-  f.db.prepare("INSERT INTO sync_conflicts VALUES(?,?,?,?,NULL)").run(
-    f.teamId,
-    "conflict",
-    "old-op",
-    canonical({
-      conflictId: "conflict",
-      opId: "old-op",
-      operation: {
-        changes: [
-          {
-            entity: "document",
-            desired: { markdown: `![conflict](${conflict})` },
-          },
-        ],
-      },
-      resolution: null,
-    }),
-  );
+  f.db
+    .prepare(
+      "INSERT INTO sync_conflicts(team_id,conflict_id,op_id,payload,resolution) VALUES(?,?,?,?,NULL)",
+    )
+    .run(
+      f.teamId,
+      "conflict",
+      "old-op",
+      canonical({
+        conflictId: "conflict",
+        opId: "old-op",
+        operation: {
+          changes: [
+            {
+              entity: "document",
+              desired: { markdown: `![conflict](${conflict})` },
+            },
+          ],
+        },
+        resolution: null,
+      }),
+    );
   const beforeState = stateHash(f.store.readState()),
     beforePending = canonical(f.store.readPending());
   const preview = await f.service.preview(

@@ -20,6 +20,7 @@ import { githubEmulator } from "../support/worker-github-fixture.mjs";
 import { syncTeamSlides } from "../../worker/sync/sync-slides.mjs";
 import { slideRoutes } from "../../worker/slides/slide-files.mjs";
 import { slideObjectKey } from "../../worker/storage/slides/r2-slide-blobs.mjs";
+import { revertTeamToV4 } from "../support/postgres-legacy-schema.mjs";
 import { postgresHistoryVersion } from "../../shared/storage/postgres-schema-version.js";
 import { SLIDE_SCHEMA_CHECKSUMS } from "../../shared/slides/slide-store-version.js";
 import { MAX_SLIDE_FILE_BYTES } from "../../shared/slides/slide-file-rules.js";
@@ -358,8 +359,8 @@ test("슬라이드 스키마는 graeboard 이력을 바꾸지 않고 한 번만 
   assert.equal((await migrateSlideSchema(pg.pool)).applied, true);
   assert.equal((await migrateSlideSchema(pg.pool)).applied, false);
   assert.deepEqual(await history(pg.pool), before);
-  // The team history a release without slides checks is still exactly v4.
-  assert.equal(postgresHistoryVersion(before, "team"), 4);
+  // The independent slide migration preserves the current team history.
+  assert.equal(postgresHistoryVersion(before, "team"), 5);
   assert.deepEqual(
     (
       await pg.pool.query(
@@ -814,6 +815,8 @@ test("슬라이드 도입 전 릴리스의 외부 코드는 슬라이드 스키�
   const site = await externalSite(t);
   if (!site) return;
   const { pg, lead } = site;
+  // Reproduce the team schema supported by both slide releases.
+  await revertTeamToV4(pg.pool);
   await migrateSlideSchema(pg.pool);
   const file = await lead.upload(pg.teamId, "새 릴리스의 자료", slide("자료"));
   assert.equal(file.status, 201);

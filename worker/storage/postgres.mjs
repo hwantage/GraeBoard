@@ -95,7 +95,7 @@ export class PostgresDatabase extends DatabaseAdapter {
                   ]),
               ...(teamId
                 ? [
-                    "SELECT to_regclass('graeboard.sync_conflict_summaries') IS NOT NULL AS enabled",
+                    "SELECT to_regclass('graeboard.sync_conflict_summaries') IS NOT NULL AS enabled, EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='graeboard.sync_conflicts'::regclass AND attname='body_state' AND NOT attisdropped) AS pruning",
                     "SELECT team_id FROM team_meta WHERE singleton=1",
                   ]
                 : []),
@@ -124,6 +124,7 @@ export class PostgresDatabase extends DatabaseAdapter {
         const result = await work({
           teamId,
           readModels,
+          pruning: !!teamId && opened.at(-2 - first.length).rows[0].pruning,
           query: run,
           sync,
           store: sync,
@@ -256,7 +257,7 @@ export class PostgresDatabase extends DatabaseAdapter {
       const version = postgresHistoryVersion(rows, this.migrationScope, {
         allowPreviousTeam:
           allowPreviousTeam ||
-          (this.migrationScope === "team" && rows.length === 3),
+          (this.migrationScope === "team" && [3, 4].includes(rows.length)),
         allowPreviousSite,
         allowPreviousControl,
       });

@@ -65,7 +65,7 @@ test("team v3 summaries upgrade atomically and preserve original values, repeat 
         dryRun: true,
       })
     ).to,
-    4,
+    5,
   );
   assert.equal(await version(), 3);
   assert.equal(
@@ -89,7 +89,7 @@ test("team v3 summaries upgrade atomically and preserve original values, repeat 
   assert.equal(await version(), 3);
   assert.deepEqual(await snapshot(), original);
   await migratePostgres(f.pool, { scope: "team", teamId: f.teamId });
-  assert.equal(await version(), 4);
+  assert.equal(await version(), 5);
   assert.deepEqual(await snapshot(), original);
   const summaries = async () =>
     (

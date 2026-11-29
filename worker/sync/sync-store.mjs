@@ -12,6 +12,7 @@ import {
   protocolVersion,
   PROTOCOL,
   ROW_PROTOCOL,
+  PRUNED_PROTOCOL,
   stateSumFrom,
 } from "../../server/sync/core/protocol.mjs";
 import { assert } from "../control/access.mjs";
@@ -59,6 +60,10 @@ export function boundStore(
   const measured = new WeakMap();
   const call = (work) => database.withTeamTransaction(teamId, work);
   return {
+    async assertPruningStorage() {
+      if ((await database.health()).version < 5)
+        throw new Error("Conflict pruning requires PostgreSQL team schema v5");
+    },
     readLink: () => database.readLink(teamId),
     readState: async ({ mark = () => {} } = {}) => {
       const { size, stateBytes } = await measureDatabaseCapacity(
@@ -105,7 +110,11 @@ export function boundStore(
                   .load(base);
               // Protocol 4 splits a copy into a record per cell and is
               // reduced over the whole state.
-              if (![PROTOCOL, ROW_PROTOCOL].includes(protocolVersion(base)))
+              if (
+                ![PROTOCOL, ROW_PROTOCOL, PRUNED_PROTOCOL].includes(
+                  protocolVersion(base),
+                )
+              )
                 return null;
               const context = await slice.context(base);
               mark("readSlice", {
@@ -325,6 +334,10 @@ export function boundStore(
         state,
         ack,
         async (tx, projection) => {
+          if (!tx.pruning && protocolVersion(state) === PRUNED_PROTOCOL)
+            throw new Error(
+              "Conflict pruning requires PostgreSQL team schema v5",
+            );
           const link = await tx.sync.readLink();
           if (
             link.lease_owner !== owner ||

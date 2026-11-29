@@ -4,6 +4,7 @@ import {
   teamMaintenanceMigration,
   teamSheetCloneMigration,
   teamConflictSummariesMigration,
+  teamConflictBodiesMigration,
   accessTokenMigrations,
 } from "./postgres.mjs";
 
@@ -65,6 +66,8 @@ ${teamSheetCloneMigration.sql.trim()}
 ${record("team", teamSheetCloneMigration)}
 ${teamConflictSummariesMigration.sql.trim()}
 ${record("team", teamConflictSummariesMigration)}
+${teamConflictBodiesMigration.sql.trim()}
+${record("team", teamConflictBodiesMigration)}
 -- The server reaches these schemas through its own database role only.
 DO $grants$
 BEGIN

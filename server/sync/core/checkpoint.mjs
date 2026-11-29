@@ -6,6 +6,7 @@ import {
   stateSum,
   protocolVersion,
   supportedVersion,
+  PRUNED_PROTOCOL,
 } from "./protocol.mjs";
 import { validateSnapshot } from "./reducer.mjs";
 import { encodeSnapshot } from "./snapshot.mjs";
@@ -162,7 +163,9 @@ export async function loadCheckpoint(service, link, pinnedHead) {
   const state = protocolValidation(() =>
     validateSnapshot(bundle.state, identity),
   );
+  const verifiedSum = envelope.resultSum === undefined ? null : stateSum(state);
   if (
+    (verifiedSum !== null && verifiedSum !== envelope.resultSum) ||
     protocolVersion(state) !== envelope.protocol ||
     bundle.atCommit !== parent ||
     stateHash(state) !== envelope.resultHash ||
@@ -173,7 +176,7 @@ export async function loadCheckpoint(service, link, pinnedHead) {
   // The checkpoint's claimed canonical hash is also bound to its parent's
   // recorded reducer result; atCommit is not merely an arbitrary ancestor.
   const parentCommit = await transport.readCommit(parent);
-  let parentHash;
+  let parentHash, parentSum;
   if (!parentCommit.parents.length) {
     const genesisBytes = await transport.readFile(parent, manifest.genesis);
     if (!genesisBytes || digest(genesisBytes) !== manifest.genesisHash)
@@ -192,11 +195,17 @@ export async function loadCheckpoint(service, link, pinnedHead) {
     );
     if (parentEvents.length !== 1)
       invalid("Checkpoint parent event count mismatch");
-    parentHash = json(
-      await transport.readFile(parent, parentEvents[0].path),
-    ).resultHash;
+    const event = json(await transport.readFile(parent, parentEvents[0].path));
+    parentHash = event.resultHash;
+    parentSum = event.resultSum;
   }
-  if (parentHash !== envelope.resultHash)
+  // Peers that both support sum-1 can publish operations carrying just the
+  // incremental checksum. Verify every checksum the parent actually recorded.
+  if (
+    (parentHash === undefined && parentSum === undefined) ||
+    (parentHash !== undefined && parentHash !== envelope.resultHash) ||
+    (parentSum !== undefined && parentSum !== (verifiedSum ?? stateSum(state)))
+  )
     invalid("Checkpoint parent result checksum mismatch");
   const previousState = await store.readState();
   // Existing receipts, tombstones and conflicts cannot disappear or change.
@@ -206,6 +215,15 @@ export async function loadCheckpoint(service, link, pinnedHead) {
   );
   for (const operation of await store.readPending()) {
     const receipt = state.receipts[operation.opId];
+    if (
+      !receipt &&
+      envelope.protocol === PRUNED_PROTOCOL &&
+      operation.protocol !== PRUNED_PROTOCOL
+    )
+      throw new ProtocolError(
+        "SYNC_TRANSITION_PENDING",
+        "Resolve unpublished commands from the previous protocol before checkpoint recovery",
+      );
     if (receipt && receipt.payloadHash !== digest(operation))
       invalid("Checkpoint pending receipt payload mismatch");
   }

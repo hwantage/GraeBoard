@@ -292,26 +292,19 @@ export async function resumeProfileSwitch(env, id) {
             ? conflictListSummary
             : operationListSummary;
           // A resumed copy must summarize the existing destination row.
+          const stored = inserted.rowCount
+            ? row
+            : (
+                await tx.query(
+                  `SELECT payload FROM ${table} WHERE team_id=$1 AND ${key}=$2`,
+                  [job.teamId, row[key]],
+                )
+              ).rows[0];
+          const payload = JSON.parse(stored.payload);
+          if (conflict && payload.kind === "resolved-pruned") continue;
           await tx.query(
             `INSERT INTO ${target}(team_id,${key},summary) VALUES($1,$2,$3) ON CONFLICT(team_id,${key}) DO UPDATE SET summary=EXCLUDED.summary`,
-            [
-              job.teamId,
-              row[key],
-              JSON.stringify(
-                summarize(
-                  JSON.parse(
-                    inserted.rowCount
-                      ? row.payload
-                      : (
-                          await tx.query(
-                            `SELECT payload FROM ${table} WHERE team_id=$1 AND ${key}=$2`,
-                            [job.teamId, row[key]],
-                          )
-                        ).rows[0].payload,
-                  ),
-                ),
-              ),
-            ],
+            [job.teamId, row[key], JSON.stringify(summarize(payload))],
           );
         }
       }

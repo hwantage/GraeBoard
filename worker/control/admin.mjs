@@ -410,7 +410,7 @@ export async function adminRoutes(
                     ? [{ conflict_id: sync[3], payload_bytes: 0 }]
                     : (
                         await tx.query(
-                          `SELECT c.conflict_id,octet_length(c.payload) payload_bytes${tx.readModels ? ",s.summary" : ""} FROM sync_conflicts c ${tx.readModels ? "LEFT JOIN sync_conflict_summaries s USING(team_id,conflict_id)" : ""} WHERE c.team_id=$1 AND c.conflict_id${sync[3] ? "=" : ">"}$2${sync[3] || page.status === "all" ? "" : page.status === "resolved" ? " AND c.resolution IS NOT NULL" : " AND c.resolution IS NULL"} ORDER BY c.conflict_id LIMIT $3`,
+                          `SELECT c.conflict_id,octet_length(c.payload) payload_bytes${tx.readModels ? ",s.summary" : ""} FROM sync_conflicts c ${tx.readModels ? "LEFT JOIN sync_conflict_summaries s USING(team_id,conflict_id)" : ""} WHERE c.team_id=$1 ${tx.pruning ? "AND c.body_state='full'" : ""} AND c.conflict_id${sync[3] ? "=" : ">"}$2${sync[3] || page.status === "all" ? "" : page.status === "resolved" ? " AND c.resolution IS NOT NULL" : " AND c.resolution IS NULL"} ORDER BY c.conflict_id LIMIT $3`,
                           [
                             teamId,
                             sync[3] || page.after,
@@ -449,7 +449,7 @@ export async function adminRoutes(
                     : (
                         await tx.query(
                           sync[3]
-                            ? "SELECT payload FROM sync_conflicts WHERE team_id=$1 AND conflict_id=$2"
+                            ? `SELECT payload FROM sync_conflicts WHERE team_id=$1 AND conflict_id=$2 ${tx.pruning ? "AND body_state='full'" : ""}`
                             : CONFLICT_SUMMARIES,
                           sync[3] ? [teamId, sync[3]] : [teamId, ids],
                         )
@@ -596,10 +596,16 @@ export async function adminRoutes(
         },
         { readOnly: true },
       );
+      assert(
+        body.target === undefined || [5, 6].includes(body.target),
+        400,
+        "전환 대상은 프로토콜 5 또는 6입니다.",
+      );
       return serviceFor(ctx.env, p, await db.readLink(teamId)).upgrade({
         expectedHead: body.expectedHead,
         expectedHash: body.expectedHash,
         peersStopped: body.peersStopped,
+        target: body.target,
       });
     }
     if (sync[2] === "checkpoint") {
