@@ -5,6 +5,9 @@ import { requireThat } from "../http/http-error.js";
 
 const MAX_ROWS = 500,
   MAX_BYTES = 10 * 1024 * 1024;
+// The 1,000th newest cursor is itself protected.
+export const oldestRetainedEventQuery =
+  "SELECT cursor FROM site_events WHERE team_id=$1 ORDER BY cursor DESC LIMIT 1 OFFSET 999";
 const query = (sql, values = []) => ({ sql, values });
 export function addProtectedOperationIds(operation, protectedIds) {
   protectedIds.add(operation.opId);
@@ -129,11 +132,7 @@ function* preview(teamId, asOf, now) {
     if (hasMore || rows.length < 500) break;
   }
   if (!hasMore) {
-    // OFFSET 999 identifies the oldest of the newest 1,000 retained events.
-    const retained = (yield query(
-      "SELECT cursor FROM site_events WHERE team_id=$1 ORDER BY cursor DESC LIMIT 1 OFFSET 999",
-      [teamId],
-    )).rows[0];
+    const retained = (yield query(oldestRetainedEventQuery, [teamId])).rows[0];
     if (retained) {
       const rows = (yield query(
         "SELECT cursor,kind,created_at,octet_length(payload) payload_bytes FROM site_events WHERE team_id=$1 AND cursor<$2 AND created_at<$3 ORDER BY cursor LIMIT 501",
