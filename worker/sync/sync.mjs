@@ -399,7 +399,9 @@ export async function scheduled(env) {
           env,
           profileFor(env, team.profile_id, team.id),
         );
-        await pruneExpiredTeamHistory(database, team.id);
+        await pruneExpiredTeamHistory(database, team.id, Date.now(), {
+          retryResponses: env.GRAEBOARD_RETRY_RETENTION_TEAM_ID === team.id,
+        });
       } catch (error) {
         console.error(
           "GraeBoard team history retention failed",
