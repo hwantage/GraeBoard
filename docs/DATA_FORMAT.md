@@ -321,6 +321,8 @@ SQLite의 `styles(id,data)`에는 같은 내용의 축약 서식 JSON을 한 번
 | 외부 `site_operations.response`       | 응답 전체를 `pack`한 JSON, 재시도 응답 때 풂                |
 | 충돌 보관함 응답의 `base`·`current`·`desired` | 사본 `data`를 평문으로 풀어 응답 전체 공유 사전에 포함. 저장된 충돌은 공유 사전 형태 유지 |
 
+외부 운영에서 재시도 7일 보관을 켜면 서버 저장 시각이 168시간보다 오래된 `site_operations` 행을 삭제합니다. 응답, 요청 ID, 요청 해시를 따로 보관하지 않습니다. 동기화 중복 처리를 위한 `sync_receipts`는 별도의 기록입니다.
+
 외부 사본 생성의 `site_audit`은 내부 `audit`처럼 `{name, count}`만 남깁니다. 저장 형태 `[{entity:"sheetClone", key:[id], before:null, after:{name, count}}]`이며 복사한 문서는 기록하지 않습니다. 2026-11-02 이전에 기록한 평문 감사·재시도 기록은 그대로 읽습니다. 이 형태로 기록한 뒤 이전 release로 되돌리면 그 이후의 사본 수정 이력에서 **삭제한 업무 복구**를 쓸 수 없고, 같은 요청의 재시도 응답이 공유 사전 형태로 나갈 수 있습니다.
 
 애플리케이션 코드는 내부·외부 모두 풀린 객체만 다룹니다. 새 코드가 동기화 payload나 `site_entities`의 사본 `data`를 직접 읽을 때는 `unpackSheetCloneData`를 거치고, 두 payload를 비교할 때는 `payloadEqual`을 사용합니다.
