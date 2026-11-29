@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { PostgresTaskRepository } from "../../worker/storage/tasks/postgres-tasks.mjs";
 import { canonical, digest } from "../../server/sync/core/protocol.mjs";
 import { pruneExpiredTeamHistory } from "../../shared/sync/team-history-retention.mjs";
 import {
@@ -168,6 +169,7 @@ for (const engine of ["sqlite", "postgres"]) {
         audit: 0,
         outbox: 0,
         retries: 0,
+        events: 0,
         busy: false,
       });
     },
@@ -214,6 +216,63 @@ test("PostgreSQL removes complete expired retry rows in bounded batches for one 
   ]);
 });
 
+test("PostgreSQL retains seven days of screen events and the newest thousand per team", async (t) => {
+  const f = await postgresFixture(t);
+  if (!f) return;
+  const { pool, adapter, teamId } = f;
+  const now = Date.parse("2026-11-29T12:00:00.000Z");
+  const boundary = "2026-11-22T12:00:00.000Z",
+    old = "2026-11-22T11:59:59.999Z";
+  const other = randomUUID();
+  await pool.query(
+    "INSERT INTO graeboard.teams(id,name,settings) VALUES($1,'Other','{}')",
+    [other],
+  );
+  const insert = (id, n, time) =>
+    pool.query(
+      `INSERT INTO graeboard.site_events(team_id,kind,payload,created_at)
+     SELECT $1,'changed','{}',$2 FROM generate_series(1,$3::int) RETURNING cursor`,
+      [id, time, n],
+    );
+  const expired = await insert(teamId, 251, old);
+  const exact = await insert(teamId, 1, boundary);
+  const fresh = await insert(teamId, 1001, new Date(now).toISOString());
+  const latest = await insert(teamId, 1, old);
+  await insert(other, 1002, old);
+  const run = () =>
+    pruneExpiredTeamHistory(adapter, teamId, now, { screenEvents: true });
+  const retained = () =>
+    pool.query(
+      "SELECT cursor FROM graeboard.site_events WHERE team_id=$1 ORDER BY cursor",
+      [teamId],
+    );
+  assert.equal((await run()).events, 250);
+  assert.equal((await run()).events, 1);
+  assert.equal((await run()).events, 0);
+  assert.deepEqual((await retained()).rows, [
+    ...exact.rows,
+    ...fresh.rows,
+    ...latest.rows,
+  ]);
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT COUNT(*)::int AS n FROM graeboard.site_events WHERE team_id=$1",
+        [other],
+      )
+    ).rows[0].n,
+    1002,
+  );
+  const tasks = new PostgresTaskRepository({ context: f.makeContext(f.user) });
+  const result = await tasks.readEvents(
+    f.user,
+    { teamId, year: 2026, startMonth: 1 },
+    "pg:" + expired.rows[0].cursor,
+  );
+  assert.equal(result.reset, true);
+  assert.equal(result.cursor, "pg:" + latest.rows[0].cursor);
+});
+
 test("external scheduled maintenance runs only for the opted-in active team", async (t) => {
   const f = await postgresFixture(t);
   if (!f) return;
@@ -236,6 +295,18 @@ test("external scheduled maintenance runs only for the opted-in active team", as
     "INSERT INTO graeboard.site_operations(team_id,op_id,actor_id,request_hash,response,created_at) VALUES($1,$2,$3,'hash','{}','2000-01-01T00:00:00.000Z')",
     [f.teamId, id, f.user.id],
   );
+  await f.pool.query(
+    `INSERT INTO graeboard.site_events(team_id,kind,payload,created_at)
+     SELECT $1,'changed','{}','2000-01-01T00:00:00.000Z' FROM generate_series(1,1002)`,
+    [f.teamId],
+  );
+  const events = async () =>
+    (
+      await f.pool.query(
+        "SELECT count(*)::int AS n FROM graeboard.site_events WHERE team_id=$1",
+        [f.teamId],
+      )
+    ).rows[0].n;
   const retries = async () =>
     (
       await f.pool.query(
@@ -249,15 +320,20 @@ test("external scheduled maintenance runs only for the opted-in active team", as
   await scheduled({
     ...f.env,
     GRAEBOARD_HISTORY_RETENTION_TEAM_ID: randomUUID(),
+    GRAEBOARD_EVENT_RETENTION_TEAM_ID: f.teamId,
   });
   assert.equal(await count(), 1);
+  assert.equal(await events(), 1002);
   await scheduled({ ...f.env, GRAEBOARD_HISTORY_RETENTION_TEAM_ID: f.teamId });
   assert.equal(await count(), 0);
   assert.equal(await retries(), 1);
+  assert.equal(await events(), 1002);
   await scheduled({
     ...f.env,
     GRAEBOARD_HISTORY_RETENTION_TEAM_ID: f.teamId,
     GRAEBOARD_RETRY_RETENTION_TEAM_ID: f.teamId,
+    GRAEBOARD_EVENT_RETENTION_TEAM_ID: f.teamId,
   });
   assert.equal(await retries(), 0);
+  assert.equal(await events(), 1000);
 });

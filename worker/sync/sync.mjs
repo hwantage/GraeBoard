@@ -401,6 +401,7 @@ export async function scheduled(env) {
         );
         await pruneExpiredTeamHistory(database, team.id, Date.now(), {
           retryResponses: env.GRAEBOARD_RETRY_RETENTION_TEAM_ID === team.id,
+          screenEvents: env.GRAEBOARD_EVENT_RETENTION_TEAM_ID === team.id,
         });
       } catch (error) {
         console.error(

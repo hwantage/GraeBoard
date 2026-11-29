@@ -1,5 +1,8 @@
 import { digest } from "../../server/sync/core/protocol.mjs";
-import { addProtectedOperationIds } from "./local-history-maintenance.mjs";
+import {
+  addProtectedOperationIds,
+  oldestRetainedEventQuery,
+} from "./local-history-maintenance.mjs";
 import { executeAsync, executeSync } from "./sync-team-store.mjs";
 
 const WEEK = 7 * 86400000;
@@ -34,14 +37,15 @@ function registerSqliteFunctions(db) {
   registered.add(db);
 }
 
-function* prune(teamId, now, pg, retryResponses) {
+function* prune(teamId, now, pg, { retryResponses, screenEvents }) {
   const cutoff = new Date(now - WEEK).toISOString();
   const busy = yield {
     sql: `SELECT 1 WHERE EXISTS (SELECT 1 FROM site_maintenance_jobs WHERE team_id=$1 AND phase NOT IN ('complete','cancelled'))
            OR EXISTS (SELECT 1 FROM team_sync_links WHERE team_id=$1 AND lease_owner IS NOT NULL AND lease_until>$2)`,
     values: [teamId, now],
   };
-  if (busy.rowCount) return { audit: 0, outbox: 0, retries: 0, busy: true };
+  if (busy.rowCount)
+    return { audit: 0, outbox: 0, retries: 0, events: 0, busy: true };
 
   const auditTable = pg ? "site_audit" : "audit";
   // SQLite retries may still refer to an audit row by operation ID. Keep the
@@ -98,10 +102,22 @@ function* prune(teamId, now, pg, retryResponses) {
     };
     retries = removed.rowCount;
   }
+  let events = 0;
+  if (pg && screenEvents) {
+    const removed = yield {
+      sql: `DELETE FROM site_events WHERE team_id=$1 AND cursor IN (
+        SELECT cursor FROM site_events WHERE team_id=$1 AND created_at<$2
+          AND cursor<(${oldestRetainedEventQuery})
+        ORDER BY cursor LIMIT ${BATCH_ROWS})`,
+      values: [teamId, cutoff],
+    };
+    events = removed.rowCount;
+  }
   return {
     audit: audit.rowCount,
     outbox: outbox.rowCount,
     retries,
+    events,
     busy: false,
   };
 }
@@ -110,14 +126,14 @@ export function pruneExpiredTeamHistory(
   database,
   teamId,
   now = Date.now(),
-  { retryResponses = false } = {},
+  options = {},
 ) {
   if (!teamId) throw new Error("A retention team ID is required");
   const pg = database.engine === "postgres";
   if (!pg) registerSqliteFunctions(database.db);
   return database.withTeamTransaction(teamId, (tx) =>
     (pg ? executeAsync : executeSync)(
-      prune(teamId, now, pg, retryResponses),
+      prune(teamId, now, pg, options),
       tx.query,
     ),
   );
