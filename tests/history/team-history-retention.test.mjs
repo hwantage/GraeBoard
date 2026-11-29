@@ -167,11 +167,52 @@ for (const engine of ["sqlite", "postgres"]) {
       assert.deepEqual(await pruneExpiredTeamHistory(adapter, teamId, now), {
         audit: 0,
         outbox: 0,
+        retries: 0,
         busy: false,
       });
     },
   );
 }
+
+test("PostgreSQL removes complete expired retry rows in bounded batches for one team", async (t) => {
+  const f = await postgresFixture(t);
+  if (!f) return;
+  const { pool, adapter, teamId } = f;
+  const other = randomUUID(),
+    now = Date.parse("2026-11-29T12:00:00.000Z"),
+    boundary = "2026-11-22T12:00:00.000Z",
+    expired = "2026-11-22T11:59:59.999Z";
+  await pool.query(
+    "INSERT INTO graeboard.teams(id,name,settings) VALUES($1,'Other','{}')",
+    [other],
+  );
+  await pool.query(
+    `INSERT INTO graeboard.site_operations(team_id,op_id,actor_id,request_hash,response,created_at)
+    SELECT $1,i::text,$2,'hash','{}',$3 FROM generate_series(1,251) i`,
+    [teamId, f.user.id, expired],
+  );
+  await pool.query(
+    `INSERT INTO graeboard.site_operations(team_id,op_id,actor_id,request_hash,response,created_at)
+    VALUES($1,'boundary',$3,'hash','{"recent":true}',$4),($2,'1',$3,'hash','{"other":true}',$5)`,
+    [teamId, other, f.user.id, boundary, expired],
+  );
+  const run = () =>
+    pruneExpiredTeamHistory(adapter, teamId, now, { retryResponses: true });
+  assert.equal(
+    (await pruneExpiredTeamHistory(adapter, teamId, now)).retries,
+    0,
+  );
+  assert.equal((await run()).retries, 250);
+  assert.equal((await run()).retries, 1);
+  assert.equal((await run()).retries, 0);
+  const rows = await pool.query(
+    "SELECT op_id,response FROM graeboard.site_operations ORDER BY op_id",
+  );
+  assert.deepEqual(rows.rows, [
+    { op_id: "1", response: '{"other":true}' },
+    { op_id: "boundary", response: '{"recent":true}' },
+  ]);
+});
 
 test("external scheduled maintenance runs only for the opted-in active team", async (t) => {
   const f = await postgresFixture(t);
@@ -191,6 +232,17 @@ test("external scheduled maintenance runs only for the opted-in active team", as
     "INSERT INTO graeboard.site_audit(id,team_id,actor_id,action,target,payload,created_at) VALUES($1,$2,$3,'document',$1,'[]','2000-01-01T00:00:00.000Z')",
     [id, f.teamId, f.user.id],
   );
+  await f.pool.query(
+    "INSERT INTO graeboard.site_operations(team_id,op_id,actor_id,request_hash,response,created_at) VALUES($1,$2,$3,'hash','{}','2000-01-01T00:00:00.000Z')",
+    [f.teamId, id, f.user.id],
+  );
+  const retries = async () =>
+    (
+      await f.pool.query(
+        "SELECT 1 FROM graeboard.site_operations WHERE op_id=$1",
+        [id],
+      )
+    ).rowCount;
   const count = async () =>
     (await f.pool.query("SELECT 1 FROM graeboard.site_audit WHERE id=$1", [id]))
       .rowCount;
@@ -201,4 +253,11 @@ test("external scheduled maintenance runs only for the opted-in active team", as
   assert.equal(await count(), 1);
   await scheduled({ ...f.env, GRAEBOARD_HISTORY_RETENTION_TEAM_ID: f.teamId });
   assert.equal(await count(), 0);
+  assert.equal(await retries(), 1);
+  await scheduled({
+    ...f.env,
+    GRAEBOARD_HISTORY_RETENTION_TEAM_ID: f.teamId,
+    GRAEBOARD_RETRY_RETENTION_TEAM_ID: f.teamId,
+  });
+  assert.equal(await retries(), 0);
 });

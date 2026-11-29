@@ -2,6 +2,8 @@ import { createExternalRouteApp } from "../support/external-route-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { pruneExpiredTeamHistory } from "../../shared/sync/team-history-retention.mjs";
+import { stableId } from "../../shared/transfer/workbook.mjs";
 import ExcelJS from "exceljs";
 import {
   sqliteFixture,
@@ -16,6 +18,7 @@ import { PostgresHistoryRepository } from "../../worker/storage/history/postgres
 import { DocumentBrowserBusinessService } from "../../server/storage/documents/document-browser-service.mjs";
 import { PostgresDocumentBrowserRepository } from "../../worker/storage/documents/postgres-document-browser.mjs";
 import { TransferBusinessService } from "../../server/storage/transfer/transfer-service.mjs";
+import { PostgresSheetCloneRepository } from "../../worker/storage/sheet-clones/postgres-sheet-clones.mjs";
 import { PostgresTransferRepository } from "../../worker/storage/transfer/postgres-transfer.mjs";
 import { getTask } from "../../server/db.mjs";
 import { unpack } from "../../shared/formatting/compact.js";
@@ -456,4 +459,100 @@ test("M6 same history/browser/transfer contract uses PostgreSQL; external PG HTT
   );
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM imports").get().n, 0);
   assert.equal(getTask(f.db, f.taskId), null);
+  // After the response and its key are gone, an old import must not overwrite
+  // even a later edit to its first imported task.
+  const imported = decoded(
+    await tasks.query({ teamId: f.teamId, year: "2026" }),
+  ).tasks.find((task) => task.id !== f.taskId);
+  await tasks.saveBatch(
+    taskCommand(
+      imported.id,
+      "Edited after import",
+      imported.cells.title.version,
+    ),
+  );
+  const key = stableId(
+    `${result.preview.id}:${result.apply.sheet}:tasks:${result.apply.year}`,
+  );
+  await f.pool.query(
+    "UPDATE graeboard.site_operations SET created_at='2000-01-01T00:00:00.000Z' WHERE team_id=$1 AND op_id=$2",
+    [f.teamId, key],
+  );
+  assert.equal(
+    (
+      await pruneExpiredTeamHistory(f.adapter, f.teamId, Date.now(), {
+        retryResponses: true,
+      })
+    ).retries,
+    1,
+  );
+  const afterExpiry = await counts();
+  await rejected(() => transfer.apply(result.preview.id, result.apply), 409);
+  assert.deepEqual(await counts(), afterExpiry);
+  const current = decoded(
+    await tasks.query({ teamId: f.teamId, year: "2026" }),
+  ).tasks.find((task) => task.id === imported.id);
+  assert.equal(current.cells.title.value, "Edited after import");
+});
+
+test("expired import responses cannot replace a renamed copy or append the same rows again", async (t) => {
+  const f = await postgresFixture(t);
+  if (!f) return;
+  const context = f.makeContext(),
+    transfer = new TransferBusinessService(
+      new PostgresTransferRepository({ context }),
+      f.user,
+    ),
+    copies = new PostgresSheetCloneRepository({ context });
+  const input = {
+    teamId: f.teamId,
+    year: 2026,
+    file: { name: "copy.xlsx", bytes: await workbook() },
+  };
+  const preview = await transfer.preview(input);
+  const create = {
+    sheet: preview.sheets[0].name,
+    year: 2026,
+    personMap: preview.personMap,
+    mode: "create-sheet-clone",
+    referenceDate: "2026-10-01",
+    acceptWarnings: true,
+  };
+  await transfer.apply(preview.id, create);
+  const id = stableId(
+    stableId(`${preview.id}:${create.sheet}:${create.mode}:2026`) +
+      ":sheetClone",
+  );
+  await copies.rename(f.user, id, {
+    name: "Renamed copy",
+    expectedName: create.sheet,
+  });
+  const appended = await transfer.preview({ ...input, sheetCloneId: id });
+  const copy = await copies.read(f.user, id);
+  const append = {
+    ...create,
+    mode: "append-to-sheet-clone",
+    sheetCloneId: id,
+    revision: copy.revision,
+  };
+  await transfer.apply(appended.id, append);
+  const saved = await copies.read(f.user, id);
+  await f.pool.query(
+    "UPDATE graeboard.site_operations SET created_at='2000-01-01T00:00:00.000Z' WHERE team_id=$1",
+    [f.teamId],
+  );
+  assert.equal(
+    (
+      await pruneExpiredTeamHistory(f.adapter, f.teamId, Date.now(), {
+        retryResponses: true,
+      })
+    ).retries,
+    2,
+  );
+  await rejected(() => transfer.apply(preview.id, create), 409);
+  await rejected(
+    () => transfer.apply(appended.id, { ...append, revision: saved.revision }),
+    409,
+  );
+  assert.deepEqual(await copies.read(f.user, id), saved);
 });

@@ -439,6 +439,24 @@ export class PostgresTransferRepository {
           400,
           "미리보기와 반영 대상이 다릅니다.",
         );
+        const taskIdFor = (row) => stableId(`${opKey}:${row.row}`);
+        const newCopyId =
+          body.mode === "create-sheet-clone"
+            ? stableId(opKey + ":sheetClone")
+            : null;
+        // A retry can outlive its response cache. The imported business rows
+        // already have deterministic IDs, including across a rename or deletion.
+        if (body.mode !== "append-to-sheet-clone") {
+          const keys = newCopyId
+            ? [JSON.stringify([newCopyId])]
+            : sheet.rows.map((row) => JSON.stringify([taskIdFor(row)]));
+          const existing = await s.tx.query(
+            `SELECT 1 FROM site_entity_revisions WHERE team_id=$1 AND entity=$2 AND entity_key=ANY($3::text[])
+             UNION ALL SELECT 1 FROM site_entities WHERE team_id=$1 AND entity=$2 AND entity_key=ANY($3::text[]) LIMIT 1`,
+            [teamId, newCopyId ? "sheetClone" : "task", keys],
+          );
+          assert(!existing.rowCount, 409, "이미 반영한 가져오기입니다.");
+        }
         for (const name of sheet.unresolved)
           assert(
             allowed.has(body.personMap?.[name]),
@@ -492,7 +510,7 @@ export class PostgresTransferRepository {
           ...(await s.list("task")).map((r) => r.payload.position),
         );
         for (const row of sheet.rows) {
-          const id = stableId(`${opKey}:${row.row}`),
+          const id = taskIdFor(row),
             cells = prepareImportCells(row, {
               settings,
               personMap: body.personMap,
@@ -558,6 +576,12 @@ export class PostgresTransferRepository {
           );
         } else if (existing) {
           const data = existing.payload.data;
+          const incoming = new Set(tasks.map((task) => task.id));
+          assert(
+            !data.tasks.some((task) => incoming.has(task.id)),
+            409,
+            "이미 반영한 가져오기입니다.",
+          );
           await s.put("sheetClone", existing.key, {
             ...existing.payload,
             data: {
@@ -580,7 +604,7 @@ export class PostgresTransferRepository {
             },
           });
         } else {
-          await s.put("sheetClone", [stableId(opKey + ":sheetClone")], {
+          await s.put("sheetClone", [newCopyId], {
             year: body.year,
             name: sheetCloneName,
             referenceDate: body.referenceDate,
