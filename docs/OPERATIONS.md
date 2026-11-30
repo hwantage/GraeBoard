@@ -588,6 +588,10 @@ Node.js는 고정 소스의 최소 버전 22.13 이상을 사용하고 실제 �
 
 미전송에 충돌 해결 명령이 있으면 수신은 `SYNC_TRANSITION_PENDING`으로 거절하고 아무것도 바꾸지 않습니다. 같은 명령을 다시 실행하면 이미 반영한 전환을 확인하고 `upgraded:false`를 반환합니다.
 
+수신 전에 공유 `sync-v1`의 head가 전환 커밋을 포함하는지 확인합니다. 원격 head가 사내 head와 같으면(전환 커밋이 없거나 브랜치를 전환 이전으로 되돌린 경우) 같은 명령은 수신이 아니라 사내가 새 전환을 게시하는 경로로 들어가고, 미전송이 있으면 `Protocol upgrade requires the exact state and no pending/held commands or unresolved conflicts`로 거절합니다. 이 경우 명령을 반복하지 말고 공유 브랜치를 외부가 적용한 head로 fast-forward한 뒤 수신합니다. 사내 조회의 `remoteStatus.appliedCanonicalHead`가 외부가 적용한 head입니다.
+
+사설 인증서를 쓰는 사내 주소에서는 명령이 `fetch failed`로 끝날 수 있습니다. 서버 인증서를 `NODE_EXTRA_CA_CERTS`로 지정하거나, 서버 자신의 주소로 접속하는 이 명령에 한해 `NODE_TLS_REJECT_UNAUTHORIZED=0`을 앞에 붙여 한 번 실행합니다. 관리자 쿠키 파일은 서버에서 `/api/auth/login`에 `X-Requested-With: WeeklyPlan` 헤더로 로그인한 응답의 `weekly_session` 쿠키로 만들 수 있으며, 작업 후 삭제합니다.
+
 게시 전 실패는 기존 head에서 재개할 수 있습니다. 게시 후에는 동일 전환을 양쪽에 끝까지 반영합니다. 이전 원문이 필요한 복구는 전환 이전 버전과 백업으로 격리 복원하며, 이후 접수한 사용자의 변경을 별도로 보존합니다.
 
 ## 동기화 프로토콜 5 명시 전환
