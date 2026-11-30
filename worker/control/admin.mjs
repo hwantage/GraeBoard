@@ -626,6 +626,27 @@ export async function adminRoutes(
     };
     if (modes[sync[2]]) {
       if (sync[2] === "disconnect") ctx.admin();
+      const resuming = sync[2] === "resume";
+      const paused = resuming ? await db.readLink(teamId) : null;
+      if (resuming) {
+        assert(
+          paused?.mode === "paused",
+          409,
+          "일시정지 상태에서만 재개할 수 있습니다.",
+        );
+        if (paused.canonical_head) {
+          const git = new GitHubApiTransport({
+            repository: p.repository,
+            token: ctx.env[p.githubSecret],
+          });
+          const remote = await git.readHead();
+          assert(
+            await git.verifyReachable(paused.canonical_head, remote),
+            409,
+            "공유 저장소에 외부 서버의 동기화 이력이 없어 일시정지를 유지합니다. 외부 편집은 저장됩니다. 두 서버의 이력을 맞춘 뒤 재개하세요.",
+          );
+        }
+      }
       await db.withTeamTransaction(teamId, async (tx) => {
         const link = await tx.sync.readLink();
         assert(link, 409, "동기화 연결이 없습니다.");
@@ -645,9 +666,14 @@ export async function adminRoutes(
           "정리가 진행 중입니다.",
         );
         assert(
-          sync[2] !== "resume" || link.mode === "paused",
+          !resuming ||
+            (link.mode === "paused" &&
+              link.canonical_head === paused.canonical_head &&
+              link.generation === paused.generation &&
+              link.installation_id === paused.installation_id &&
+              link.repo_id === paused.repo_id),
           409,
-          "복구 또는 연결 해제 상태는 자동 재개할 수 없습니다.",
+          "확인 중 동기화 연결이 변경됐습니다. 현재 상태를 다시 확인하세요.",
         );
         await tx.query(
           "UPDATE team_sync_links SET mode=$2,updated_at=$3,lease_owner=NULL,lease_until=NULL WHERE team_id=$1",

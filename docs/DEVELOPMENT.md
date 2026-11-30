@@ -609,6 +609,8 @@ PostgreSQL 경로는 설치 위치에 맞게 바꾸며 생략해 성공 처리�
 
 ## 외부 동기화 개발·검증
 
+외부 서버에서 동기화를 재개할 때는 Git 공유 브랜치가 외부 DB의 마지막 적용 커밋을 포함하는지 먼저 확인한다. 이력이 갈라졌거나 Git을 조회할 수 없으면 일시정지와 발신 대기열을 보존한다. 일반 상태 조회와 Cron에는 이 확인을 추가하지 않는다.
+
 [설치 안내](CLOUD_SETUP.md)와 [프로토콜](SYNC_PROTOCOL.md)을 기준으로 `server/sync/`, `server/storage/`, `worker/`, `edge/`의 호출 경로를 함께 확인합니다. 내부 `transaction`은 동기 콜백만 허용하고, PG는 하나의 client에서 모든 await·COMMIT·rollback을 끝냅니다. Node의 timer는 readonly SQLite worker에서 Git·병합·해시·재투영을 수행하고 메인 쓰기 경계에서 현재 head·로컬 변경·L·작업 guard를 다시 검사합니다. 사이트 이벤트는 commit 뒤 기존 SSE 경로로 전달합니다.
 
 ```sh

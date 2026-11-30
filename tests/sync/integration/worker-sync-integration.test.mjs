@@ -1120,6 +1120,31 @@ test(
       const preservedPending = (await pgStore.readPending(teamId)).map(digest),
         preservedHead = (await pgStore.readLink(teamId)).canonical_head;
       assert.equal(preservedPending.length, 1);
+      const sharedRef = "refs/heads/sync-v1";
+      const sibling = github.text([
+        "commit-tree",
+        github.text(["rev-parse", preservedHead + "^{tree}"]),
+        "-p",
+        github.text(["rev-parse", preservedHead + "^"]),
+        "-m",
+        "Alternate recovery history",
+      ]);
+      github.text(["update-ref", sharedRef, sibling, preservedHead]);
+      try {
+        const resume = await outside(`/teams/${teamId}/sync/resume`, {});
+        assert.equal(resume.status, 409);
+        assert.match(resume.data.error, /일시정지를 유지/);
+        const link = await pgStore.readLink(teamId);
+        assert.equal(link.mode, "paused");
+        assert.equal(link.canonical_head, preservedHead);
+        assert.equal(link.last_error, null);
+        assert.deepEqual(
+          (await pgStore.readPending(teamId)).map(digest),
+          preservedPending,
+        );
+      } finally {
+        github.text(["update-ref", sharedRef, preservedHead, sibling]);
+      }
       const faultStartedAt = new Date().toISOString();
       const healthyPG = env.PG_TEAM;
       env.PG_TEAM = {
