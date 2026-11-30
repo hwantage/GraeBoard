@@ -745,6 +745,8 @@ Pages 접속은 `functions/[[path]].js` → `GRAEBOARD_BACKEND` → gateway Work
 
 회귀는 운영자 PostgreSQL 전환→실제 내부 API/SQLite 수신→사본 편집의 양방향 전달, 원래 확인값 재실행, 잘못된 hash 거절, 압축 해제 경계와 Edge 제한 유지를 검사합니다. 큰 운영 자료 복제본 검증은 기존 자료를 보존한 별도 DB·Git에서 수행하며 일반 테스트에 운영 원문을 넣지 않습니다.
 
+미전송을 가진 수신: `SyncService.receive`는 일시정지 상태의 5→6 전환에서 저장소가 `carryPending`을 선언하면(`server/sync/node/background-worker.mjs`의 사내 저장소만) `carriedPending`(`server/sync/core/versions.mjs`)으로 미전송 명령을 프로토콜 6 명령으로 바꿔 이미지 확인과 투영에 사용하고, `commitCanonical`에 `carryPending`을 전달합니다. 백그라운드 worker의 `project` 계산이 바뀐 본문을 `carried`로 반환하고, `node-mutations.mjs`의 커밋 트랜잭션이 준비 때와 같은 미전송 집합·본문인지 확인한 뒤 `sync_outbox`를 갱신합니다. 다른 미전송이 있거나 본문이 달라졌으면 기존 문구로 중단합니다. `SyncService.upgrade`는 확인한 head의 다음 커밋(`followingHead`)을 전환으로 검증하므로 원격 head가 더 나아가 있어도 그 커밋까지만 수신하고, 재실행 시에도 같은 커밋을 기준으로 완료를 판정합니다. 외부 저장소와 게시 경로의 미전송 0 조건은 그대로입니다.
+
 ### 해결된 충돌 원문 삭제 검증
 
 `tests/sync/integration/worker-operator-upgrade.test.mjs`는 SQLite 사내 사이트와 PostgreSQL 외부 사이트를 시험용 Git으로 연결합니다. 프로토콜 5에서 생긴 충돌과 프로토콜 6의 새 충돌을 실제 셀 편집으로 만들고, 해결 전후 영수증·상태 해시·보관함 API·요약을 비교합니다. 새 체크포인트 가져오기와 백업의 두 DB 엔진 복원도 같은 상태 해시를 사용합니다. 프로토콜 전환이 필요한 팀의 절차는 [운영 안내](OPERATIONS.md#해결된-충돌-원문-삭제-전환)에 있습니다.

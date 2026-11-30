@@ -263,6 +263,36 @@ test(
     });
     assert.equal(replay.head, published.head);
     assert.equal(replay.upgraded, false);
+    // The internal site holds an edit it saved under protocol 5 and can no
+    // longer publish: the transition it receives carries it to protocol 6.
+    const titleOf = async (site, taskId) =>
+      ok(await site(`/tasks?teamId=${teamId}&year=2026`)).tasks.find(
+        (task) => task.id === taskId,
+      ).cells.title;
+    ok(
+      await inside("/cells/batch", {
+        operationId: randomUUID(),
+        createdAt: new Date().toISOString(),
+        changes: [
+          {
+            taskId: tasks[2].id,
+            key: "title",
+            value: "saved before the transition",
+            expectedVersion: (await titleOf(inside, tasks[2].id)).version,
+          },
+        ],
+      }),
+    );
+    const outbox = () =>
+      f.db
+        .prepare(
+          "SELECT op_id,payload,payload_hash,status FROM sync_outbox WHERE team_id=? AND status<>'acknowledged' ORDER BY local_seq",
+        )
+        .all(teamId);
+    const [saved] = f.internalStore().readPending(),
+      savedRows = outbox();
+    assert.equal(saved.protocol, 5);
+    assert.equal(savedRows.length, 1);
     let pruneAttempts = 0;
     f.db.function("observe_prune", () => ++pruneAttempts);
     f.db.exec(
@@ -276,11 +306,29 @@ test(
     assert.equal(pruneAttempts, 1);
     assert.equal(head(), params.expectedHead);
     assert.equal(hash(), params.expectedHash);
+    assert.deepEqual(outbox(), savedRows);
     f.db.exec("DROP TRIGGER temp.fail_prune");
+    const receivedInside = ok(
+      await inside(base + "/upgrade", { ...params, peersStopped: true }),
+    );
+    assert.deepEqual(
+      [receivedInside.received, receivedInside.carried, receivedInside.head],
+      [true, 1, published.head],
+    );
+    const carried = { ...saved, protocol: 6, reducer: 6 };
+    assert.deepEqual(f.internalStore().readPending(), [carried]);
+    assert.deepEqual(
+      outbox().map((row) => [row.op_id, row.status, row.payload_hash]),
+      savedRows.map((row) => [row.op_id, row.status, row.payload_hash]),
+    );
+    assert.equal(
+      (await titleOf(inside, tasks[2].id)).value,
+      "saved before the transition",
+    );
     assert.equal(
       ok(await inside(base + "/upgrade", { ...params, peersStopped: true }))
-        .received,
-      true,
+        .upgraded,
+      false,
     );
     const after = f.internalStore().readState();
     assert.equal(
@@ -315,6 +363,14 @@ test(
       ok(await site(base + "/resume", {}));
     }
     const recent = await conflictFor(tasks[1].id);
+    assert.equal(
+      (await titleOf(outside, tasks[2].id)).value,
+      "saved before the transition",
+    );
+    assert.equal(
+      f.internalStore().readState().receipts[saved.opId].payloadHash,
+      (await f.pgStore.readState(teamId)).receipts[saved.opId].payloadHash,
+    );
     const nextResolution = await resolve(inside, recent, "current");
     const [queued] = f.internalStore().readPending();
     assert.equal(queued.opId, nextResolution);

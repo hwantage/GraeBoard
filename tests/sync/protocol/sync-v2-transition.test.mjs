@@ -29,6 +29,7 @@ import { SheetCloneBusinessService } from "../../../server/storage/sheet-clones/
 import { PostgresSheetCloneRepository } from "../../../worker/storage/sheet-clones/postgres-sheet-clones.mjs";
 import {
   applicationEntities,
+  carriedPending,
   upgradeState,
 } from "../../../server/sync/core/versions.mjs";
 
@@ -51,10 +52,12 @@ function store(f, head, state = f.state) {
     readPending() {
       return this.pending;
     },
-    commitCanonical(expected, next, state, ack) {
+    commitCanonical(expected, next, state, ack, options = {}) {
       assert.equal(this.link.canonical_head, expected);
       this.state = state;
       this.link.canonical_head = next;
+      if (options.carryPending)
+        this.pending = carriedPending(this.pending, options.carryPending);
       this.pending = this.pending.filter((op) => !ack.includes(op.opId));
       this.commits.push(next);
     },
@@ -246,6 +249,90 @@ for (const target of [4, 5, 6])
     assert.equal(oldFresh.link.canonical_head, null);
     assert.equal(stateHash(oldFresh.state), stateHash(emptyState()));
   });
+
+test("a paused receiver carries its saved commands across a pruning transition its peer has already built on", async (t) => {
+  const f = sqliteFixture(t);
+  f.state = upgradeState(f.state, 5);
+  const { transport, head } = await repository(t, f),
+    identity = { teamId: f.teamId, repoId: f.link.repo_id };
+  const a = store(f, head),
+    b = Object.assign(store(f, head), { carryPending: true }),
+    service = new SyncService({ transport, store: a, identity }),
+    peer = new SyncService({ transport, store: b, identity }),
+    options = {
+      expectedHead: head,
+      expectedHash: stateHash(f.state),
+      peersStopped: true,
+      target: 6,
+    };
+  const edit = (field, value, protocol, extra = {}) => {
+    const id = entityId("cell", [f.taskId, field]),
+      previous = f.state.entities[id];
+    return {
+      ...makeOperation({
+        link: { ...f.link, protocol },
+        actorRef: f.user.id,
+        before: { [id]: previous },
+        after: {
+          [id]: { ...previous, payload: { ...previous.payload, value } },
+        },
+      }),
+      ...extra,
+    };
+  };
+  const value = (state, field) =>
+    state.entities[entityId("cell", [f.taskId, field])].payload.value;
+  // The peer makes the transition, resumes and publishes on top of it while
+  // this site still holds a command it saved under protocol 5.
+  const published = await service.upgrade(options);
+  a.link.mode = "active";
+  a.pending.push(edit("description", "after the transition", 6));
+  await service.run({ updateStatus: false });
+  const remote = await transport.readHead();
+  assert.notEqual(remote, published.head);
+  const saved = edit("title", "saved before the transition", 5);
+  // A resolution is not carried, and nothing changes.
+  b.pending.push(saved, edit("owner", "x", 5, { resolves: [randomUUID()] }));
+  const held = canonical(b.pending);
+  await assert.rejects(
+    peer.upgrade(options),
+    (error) => error.code === "SYNC_TRANSITION_PENDING",
+  );
+  assert.equal(canonical(b.pending), held);
+  assert.equal(b.link.canonical_head, head);
+  // A store that cannot rewrite its queue still refuses.
+  b.pending = [saved];
+  b.carryPending = false;
+  await assert.rejects(peer.upgrade(options), /pending\/held/);
+  assert.equal(b.link.canonical_head, head);
+  b.carryPending = true;
+  const received = await peer.upgrade(options);
+  assert.deepEqual(
+    [received.head, received.received, received.upgraded, received.carried],
+    [published.head, true, true, 1],
+  );
+  assert.equal(received.stateHash, published.stateHash);
+  assert.equal(stateHash(b.state), published.stateHash);
+  assert.equal(b.link.canonical_head, published.head);
+  assert.equal(b.link.mode, "paused");
+  assert.deepEqual(b.pending, [{ ...saved, protocol: 6, reducer: 6 }]);
+  // The original command repeats safely with the queue it carried.
+  const repeated = await peer.upgrade(options);
+  assert.deepEqual([repeated.head, repeated.upgraded], [published.head, false]);
+  assert.equal(b.pending.length, 1);
+  // Resumed, it receives what the peer published meanwhile and publishes the
+  // carried command as a protocol 6 one.
+  b.link.mode = "active";
+  await peer.run({ updateStatus: false });
+  assert.deepEqual(b.pending, []);
+  await service.run({ updateStatus: false });
+  assert.equal(a.link.canonical_head, b.link.canonical_head);
+  assert.notEqual(a.link.canonical_head, remote);
+  assert.equal(stateHash(a.state), stateHash(b.state));
+  assert.equal(value(a.state, "title"), "saved before the transition");
+  assert.equal(value(b.state, "description"), "after the transition");
+  assert.equal(a.state.receipts[saved.opId].result, "applied");
+});
 
 test("A3/A6 actual PostgreSQL receiver validates paused transition then publishes ordinary protocol 4 sheetClone edits", async (t) => {
   const f = await postgresFixture(t);

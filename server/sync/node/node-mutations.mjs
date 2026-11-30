@@ -92,17 +92,28 @@ export function createNodeMutationBridge({
       transaction(db, () => {
         // Revalidate all local inputs immediately before this short writer. C,
         // payload hashing and V reconstruction were prepared in the worker.
-        if (
-          upgrading &&
-          db
-            .prepare(
-              "SELECT 1 FROM sync_outbox WHERE team_id=? AND status<>'acknowledged' LIMIT 1",
-            )
-            .get(teamId)
-        )
-          throw new SyncInterruption(
+        // A received pruning transition carries the queue it was prepared
+        // with to the new protocol; any other command stops the transition.
+        const carried = prepared.carried || [];
+        if (carried.length && !(upgrading && data.transition === true))
+          throw new SyncInterruption();
+        const queued = () =>
+          new SyncInterruption(
             "새 미전송 자료가 있어 형식 전환을 중단했습니다. 입력을 보존하고 관리자에게 확인하세요.",
           );
+        if (upgrading) {
+          const ids = new Set(carried.map((row) => row.opId));
+          const rows = db
+            .prepare(
+              "SELECT op_id FROM sync_outbox WHERE team_id=? AND status<>'acknowledged'",
+            )
+            .all(teamId);
+          if (
+            rows.length !== ids.size ||
+            rows.some((row) => !ids.has(row.op_id))
+          )
+            throw queued();
+        }
         assertSnapshotGuard(
           db,
           teamId,
@@ -110,6 +121,16 @@ export function createNodeMutationBridge({
           upgrading ? {} : { touched: prepared.touched },
         );
         raw.writeState(null, newHead, null, prepared.patch);
+        for (const row of carried)
+          if (
+            db
+              .prepare(
+                "UPDATE sync_outbox SET payload=?,payload_hash=? WHERE team_id=? AND op_id=? AND status<>'acknowledged' AND payload=?",
+              )
+              .run(row.payload, row.hash, teamId, row.opId, row.previous)
+              .changes !== 1
+          )
+            throw queued();
         for (const row of prepared.outboxHashes)
           db.prepare(
             "UPDATE sync_outbox SET payload_hash=? WHERE team_id=? AND op_id=?",
