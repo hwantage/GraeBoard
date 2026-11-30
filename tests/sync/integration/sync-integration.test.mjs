@@ -1917,3 +1917,107 @@ test("A3/A6 actual Node upgrade API keeps both peers paused and then synchronize
   );
   assert.equal(stateHash(storeA.readState()), stateHash(storeB.readState()));
 });
+
+test("a paused Node site carries the edits it saved under protocol 5 across the pruning transition its peer made and then built on", async (t) => {
+  const { a, b, teamId } = await fixture(t);
+  const task = ok(
+    await a.api("/tasks", {
+      teamId,
+      year: 2026,
+      fields: { title: "original", "2026-10-26": "original detail" },
+    }),
+  ).task;
+  await joinPeer(a, b, teamId);
+  const storeA = a.app.locals.sync.store(teamId),
+    storeB = b.app.locals.sync.store(teamId),
+    run = (site) => site.app.locals.sync.get(teamId).run(),
+    upgrade = (site, options) =>
+      site.api(`/teams/${teamId}/sync/upgrade`, options),
+    confirmed = () => ({
+      expectedHead: storeA.readLink().canonical_head,
+      expectedHash: stateHash(storeA.readState()),
+      peersStopped: true,
+    });
+  const save = (site, key, value) =>
+    site.api("/cells/batch", {
+      operationId: randomUUID(),
+      createdAt: new Date().toISOString(),
+      changes: [
+        {
+          taskId: task.id,
+          key,
+          value,
+          expectedVersion: getTask(site.db, task.id).cells[key]?.version || 0,
+        },
+      ],
+    });
+  for (const site of [a, b])
+    ok(await site.api(`/teams/${teamId}/sync/pause`, {}));
+  const first = confirmed();
+  ok(await upgrade(a, first));
+  ok(await upgrade(b, first));
+  // B saves under protocol 5 and can no longer publish: A makes the pruning
+  // transition, resumes and publishes on top of it.
+  ok(await save(b, "title", "saved before the transition"));
+  const outbox = () =>
+    b.db
+      .prepare(
+        "SELECT op_id,payload,payload_hash,status FROM sync_outbox WHERE team_id=? AND status<>'acknowledged' ORDER BY local_seq",
+      )
+      .all(teamId);
+  const [saved] = storeB.readPending(),
+    savedRows = outbox();
+  assert.equal(saved.protocol, 5);
+  assert.equal(savedRows.length, 1);
+  const options = { ...confirmed(), target: 6 };
+  const published = ok(await upgrade(a, options));
+  assert.equal(published.protocol, 6);
+  ok(await a.api(`/teams/${teamId}/sync/resume`, {}));
+  ok(await save(a, "2026-10-26", "after the transition"));
+  await run(a);
+  assert.notEqual(storeA.readLink().canonical_head, published.head);
+  assert.equal(storeA.readPending().length, 0);
+  // A transition to another protocol does not carry the command.
+  assert.equal((await upgrade(b, { ...options, target: 5 })).status, 409);
+  assert.deepEqual(outbox(), savedRows);
+  assert.equal(storeB.readLink().canonical_head, options.expectedHead);
+  const received = ok(await upgrade(b, options));
+  assert.deepEqual(
+    [received.received, received.upgraded, received.carried, received.head],
+    [true, true, 1, published.head],
+  );
+  assert.equal(storeB.readLink().mode, "paused");
+  assert.equal(storeB.readLink().canonical_head, published.head);
+  assert.equal(stateHash(storeB.readState()), published.stateHash);
+  assert.deepEqual(storeB.readPending(), [
+    { ...saved, protocol: 6, reducer: 6 },
+  ]);
+  assert.deepEqual(
+    outbox().map((row) => [row.op_id, row.status, row.payload_hash]),
+    savedRows.map((row) => [row.op_id, row.status, row.payload_hash]),
+  );
+  assert.equal(
+    getTask(b.db, task.id).cells.title.value,
+    "saved before the transition",
+  );
+  const repeated = ok(await upgrade(b, options));
+  assert.deepEqual([repeated.upgraded, repeated.head], [false, published.head]);
+  assert.equal(outbox().length, 1);
+  // Resumed, B receives what A published meanwhile and publishes its own.
+  ok(await b.api(`/teams/${teamId}/sync/resume`, {}));
+  await run(b);
+  await run(a);
+  await run(b);
+  for (const site of [a, b]) {
+    const cells = getTask(site.db, task.id).cells;
+    assert.equal(cells.title.value, "saved before the transition");
+    assert.equal(cells["2026-10-26"].value, "after the transition");
+    assert.equal(site.app.locals.sync.store(teamId).readPending().length, 0);
+  }
+  assert.equal(
+    storeA.readLink().canonical_head,
+    storeB.readLink().canonical_head,
+  );
+  assert.equal(stateHash(storeA.readState()), stateHash(storeB.readState()));
+  assert.equal(storeA.readState().receipts[saved.opId].result, "applied");
+});

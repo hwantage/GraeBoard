@@ -1,4 +1,8 @@
-import { applicationEntities, isSheetCloneChild } from "../core/versions.mjs";
+import {
+  applicationEntities,
+  carriedPending,
+  isSheetCloneChild,
+} from "../core/versions.mjs";
 import { syncImageReferences } from "../../../shared/sync/sync-image-references.js";
 import {
   encodeStoredSnapshot,
@@ -419,9 +423,22 @@ function compute(request) {
       const state = request.state || previousState;
       const acknowledged = new Set(request.ackOpIds || []);
       const pendingRows = store.readPendingRows();
-      const pending = pendingRows
-        .map((row) => row.operation)
-        .filter((op) => !acknowledged.has(op.opId));
+      // A received pruning transition moves the queue to its protocol: P is
+      // projected as it will be stored by the same commit.
+      const carried = request.carryPending
+        ? carriedPending(
+            pendingRows.map((row) => row.operation),
+            request.carryPending,
+          )
+        : null;
+      if (request.carryPending && !carried)
+        throw new ProtocolError(
+          "SYNC_TRANSITION_PENDING",
+          "Protocol transition requires drained pending commands and resolved conflicts",
+        );
+      const pending = (
+        carried || pendingRows.map((row) => row.operation)
+      ).filter((op) => !acknowledged.has(op.opId));
       const exclusions = store.readExclusions(link.installation_id);
       const patch = prepareStatePatch(previousState, state);
       const candidates = new Set(
@@ -458,6 +475,14 @@ function compute(request) {
         patch,
         hash: stateHash(state),
         outboxHashes,
+        ...(carried && {
+          carried: pendingRows.map((row, index) => ({
+            opId: row.op_id,
+            previous: row.payload,
+            payload: canonical(carried[index]),
+            hash: row.payload_hash ? digest(carried[index]) : null,
+          })),
+        }),
       };
     });
   throw new Error("Unsupported background calculation kind");
@@ -668,6 +693,8 @@ function serviceFor(config) {
     release(value) {
       return mutate("release", teamId, value);
     },
+    // The queue is rewritten in the commit of a received pruning transition.
+    carryPending: true,
     readState() {
       return snapshot(teamId, ({ store, guard, link }) =>
         readCanonical(teamId, store, guard, link),
@@ -704,7 +731,13 @@ function serviceFor(config) {
       options = {},
     ) {
       for (let attempt = 0; attempt < 8; attempt++) {
-        const prepared = compute({ kind: "project", teamId, state, ackOpIds });
+        const prepared = compute({
+          kind: "project",
+          teamId,
+          state,
+          ackOpIds,
+          carryPending: options.carryPending,
+        });
         if (prepared.guard.head !== expectedHead)
           throw new ProtocolError(
             "SYNC_INTEGRITY",
@@ -804,9 +837,13 @@ function serviceFor(config) {
         yield [path, bytes];
       }
     },
-    async receive(state, oid, remote, { verifiedImages = new Map() } = {}) {
-      const pending = raw.readPending(),
-        link = raw.readLink();
+    async receive(
+      state,
+      oid,
+      remote,
+      { verifiedImages = new Map(), pending = raw.readPending() } = {},
+    ) {
+      const link = raw.readLink();
       const active = installImageReferences(
         state,
         pending,
