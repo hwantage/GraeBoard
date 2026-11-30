@@ -1,4 +1,4 @@
-import { pruningManifest, upgradeState } from "./versions.mjs";
+import { carriedPending, pruningManifest, upgradeState } from "./versions.mjs";
 import {
   assertStateCapacity,
   assertStateCapacityFrom,
@@ -374,6 +374,7 @@ export class SyncService {
         );
       let operations = [],
         transition = false,
+        carried = null,
         verifiedHash,
         verifiedSum;
       if (!parent) {
@@ -499,8 +500,19 @@ export class SyncService {
               "SYNC_VERSION",
               "Invalid protocol transition",
             );
+          const pending = await this.store.readPending();
+          // A paused site whose store can rewrite its queue keeps the ordinary
+          // commands saved before the peer's pruning transition: they move to
+          // protocol 6 in the transaction that applies it (carriedPending).
           if (
-            (await this.store.readPending()).length ||
+            pending.length &&
+            pruning &&
+            link.mode === "paused" &&
+            this.store.carryPending === true
+          )
+            carried = carriedPending(pending, envelope.protocol);
+          if (
+            (pending.length && !carried) ||
             Object.values(state.conflicts).some(
               (conflict) => !conflict.resolution,
             )
@@ -692,6 +704,7 @@ export class SyncService {
           verifiedImages,
           previousState: parent ? previousState : null,
           onPendingProjection,
+          ...(carried && { pending: carried }),
         });
       this.mark("receiveImages");
       await this.store.commitCanonical(parent, commit.oid, state, operations, {
@@ -705,6 +718,7 @@ export class SyncService {
         onPendingProjection,
         incrementalPending: !!parent && link.mode === "active" && !transition,
         preserveProjection,
+        ...(carried && { carryPending: protocolVersion(state) }),
       });
       this.mark("commitCanonical", { commit: commit.oid });
       if (this.budget !== null) this.budget--;
@@ -1084,20 +1098,45 @@ export class SyncService {
         );
       const state = await this.store.readState(),
         hash = stateHash(state);
+      const pending = await this.store.readPending(),
+        blocked = () =>
+          Object.assign(
+            new Error(
+              "Protocol upgrade requires the exact state and no pending/held commands or unresolved conflicts",
+            ),
+            { status: 409, code: "SYNC_TRANSITION_PENDING" },
+          );
+      // A site that receives the peer's pruning transition keeps the ordinary
+      // commands it saved before it was paused (see receive): they are
+      // protocol 5 before the transition and protocol 6 once it is applied.
+      const queued = (protocol) =>
+        !pending.length ||
+        (this.store.carryPending === true &&
+          target === PRUNED_PROTOCOL &&
+          pending.every(
+            (op) => op?.protocol === protocol && op.reducer === protocol,
+          ));
       if (
-        (await this.store.readPending()).length ||
+        !(queued(source) || queued(target)) ||
         Object.values(state.conflicts).some((conflict) => !conflict.resolution)
       )
-        throw Object.assign(
-          new Error(
-            "Protocol upgrade requires the exact state and no pending/held commands or unresolved conflicts",
-          ),
-          { status: 409, code: "SYNC_TRANSITION_PENDING" },
-        );
+        throw blocked();
       const remoteHead = await this.transport.readHead();
-      const publishedTransition = async () => {
-        const remote =
-          remoteHead && (await this.transport.readCommit(remoteHead));
+      // The peer may have resumed and published after its transition. The
+      // transition is still the one commit that follows the confirmed head,
+      // and only it is applied here; the rest arrives when this site resumes.
+      const followingHead = async () => {
+        if (!remoteHead || remoteHead === expectedHead) return remoteHead;
+        try {
+          const [next] = await this.readChain(remoteHead, expectedHead, 1);
+          return next?.oid || remoteHead;
+        } catch (error) {
+          if (isSyncInterruption(error)) throw error;
+          return remoteHead;
+        }
+      };
+      const publishedTransition = async (oid) => {
+        const remote = oid && (await this.transport.readCommit(oid));
         const invalid = () =>
           Object.assign(
             new Error(
@@ -1115,7 +1154,7 @@ export class SyncService {
           events = added.filter((file) => file.path.startsWith("events/"));
         if (events.length !== 1) throw invalid();
         const event = decode(
-          await this.transport.readFile(remoteHead, events[0].path),
+          await this.transport.readFile(oid, events[0].path),
         );
         if (
           event.kind !== "transition" ||
@@ -1131,22 +1170,24 @@ export class SyncService {
       // The response can be lost after the local transaction commits. Repeating
       // the original command is safe only for this exact, still-paused transition.
       if (link.canonical_head !== expectedHead) {
+        const applied = await followingHead();
         if (
-          remoteHead !== link.canonical_head ||
+          applied !== link.canonical_head ||
           protocolVersion(state) !== target
         )
           throw Object.assign(
             new Error("Canonical head changed since upgrade confirmation"),
             { status: 409, code: "SYNC_UPGRADE_HEAD" },
           );
-        const event = await publishedTransition();
+        if (!queued(target)) throw blocked();
+        const event = await publishedTransition(applied);
         if (event.resultHash !== hash)
           throw Object.assign(
             new Error("Transition state differs from its published result"),
             { status: 409, code: "SYNC_UPGRADE_HEAD" },
           );
         return {
-          head: remoteHead,
+          head: applied,
           stateHash: hash,
           protocol: target,
           reducer: target,
@@ -1160,9 +1201,11 @@ export class SyncService {
           { status: 409, code: "SYNC_TRANSITION_PENDING" },
         );
       if (remoteHead !== expectedHead) {
-        const event = await publishedTransition();
-        const received = await this.receive(link, remoteHead, false, state);
-        if (received.canonical_head !== remoteHead)
+        if (!queued(source)) throw blocked();
+        const transition = await followingHead(),
+          event = await publishedTransition(transition);
+        const received = await this.receive(link, transition, false, state);
+        if (received.canonical_head !== transition)
           throw new Error("Protocol transition has not been applied");
         return {
           head: received.canonical_head,
@@ -1171,8 +1214,10 @@ export class SyncService {
           reducer: target,
           upgraded: true,
           received: true,
+          ...(pending.length && { carried: pending.length }),
         };
       }
+      if (pending.length) throw blocked();
       if (
         target === PRUNED_PROTOCOL &&
         ![source, target].includes(protocolVersion(state))

@@ -349,6 +349,26 @@ export function pruningManifest(state) {
     .map((id) => [id, digest(state.conflicts[id])]);
   return { count: entries.length, hash: digest(entries) };
 }
+// The commands a paused site saved under protocol 5 and never published, as
+// the same commands under protocol 6. Conflict pruning (5 -> 6) leaves every
+// entity and the command format as they were, so only the version stamp
+// differs and the site keeps what its users saved while its peer made the
+// transition. A resolution settles a conflict by its own protocol's rule and
+// is not carried: null when any command cannot be carried.
+export function carriedPending(pending, target) {
+  if (target !== PRUNED_PROTOCOL) return null;
+  const carried = [];
+  for (const op of pending) {
+    if (
+      op?.protocol !== ROW_PROTOCOL ||
+      op.reducer !== ROW_PROTOCOL ||
+      op.resolves
+    )
+      return null;
+    carried.push({ ...op, protocol: target, reducer: target });
+  }
+  return carried;
+}
 // The explicit transition from protocol 3: each sheet clone is split into
 // deterministic records, rows and cells for protocol 4 (formerly 1 -> 2) or
 // formats and rows for protocol 5. The token labels are part of each format.
