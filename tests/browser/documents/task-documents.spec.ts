@@ -1694,8 +1694,8 @@ test("툴바의 인용·코드 블록·토글과 토글 제목 메뉴가 블록�
   for (const part of [
     /^> 첫 줄$/m,
     /^```\n둘째 줄\n```$/m,
-    /<details open>\n<summary>셋째 줄<\/summary>/,
-    /<details open>\n<summary><h2>넷째 줄<\/h2><\/summary>/,
+    /<details>\n<summary>셋째 줄<\/summary>/,
+    /<details>\n<summary><h2>넷째 줄<\/h2><\/summary>/,
   ])
     await expect(source(page)).toHaveValue(part);
 });

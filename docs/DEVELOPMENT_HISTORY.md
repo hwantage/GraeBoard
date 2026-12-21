@@ -24,6 +24,16 @@
 
 운영 사본 8개의 참조 정보로 메모리에서 필터 변경을 재현했다. 기존 방식의 충돌 2건이 수정 후 0건이었고, 다른 쪽의 실제 변경은 충돌로 남았다. 임시 SQLite·PostgreSQL 회귀 검사 8건과 양방향 동기화 통합 검사, 사본·내보내기·문서 탐색·동기화 브라우저 검사 198건, 구조·의존성 검사, 일반·Edge 빌드를 통과했다.
 
+## 2026-12-21 — MD 문서의 새 토글을 접고 편집자가 선택한 상태를 원문에 저장
+
+[구현 계획](tasks/document-toggle-state.md)에 따라 `DocumentToggle.ts`에서 새 토글은 `<details>`로 만들고, 편집자가 화살표로 펼치면 `<details open>`, 접으면 `<details>`로 저장합니다. 저장된 상태는 같은 문서를 여는 팀원에게도 보입니다. 기존 토글은 원문에 있는 상태를 유지합니다. DB·API·Markdown 형식 변경과 기존 문서 일괄 변환은 없습니다.
+
+2026-11-06에는 외부 서버 부하를 줄이기 위해 화살표 조작을 화면에만 적용했습니다. 이번에는 편집자가 화살표로 바꾼 상태를 본문 자동 저장과 실행취소에 연결했습니다. 읽기 전용 조작과 Enter·목차 이동에 따른 임시 펼침은 화면에만 적용합니다. 자동 저장 전에 원문이 이전과 같아지면 쓰기를 건너뜁니다.
+
+- Node.js 22.23.1, npm 10.9.8, PostgreSQL 17.11에서 `npm run check:structure`(오류 0), `npm run check:architecture`(위반 0), `npm run build`, `npm run build:edge` 통과. `TEST_PG_BIN=/opt/homebrew/opt/postgresql@17/bin npm test` 1,044건 통과, 실패·취소·건너뜀 0건.
+- 수정 전 Chromium에서 초기 펼침과 단일·중첩 토글 상태 미저장을 신규 검사 3건으로 재현했습니다. 첫 통합 검사에서 실행 셸의 Node.js 22.17.1로 Playwright 수집이 실패해(`Unexpected module status 3`) 22.23.1로 빌드와 검사를 다시 실행했습니다.
+- `tests/browser/documents/`의 `document-editor-blocks`, `document-block-handle`, `document-toc`, `task-documents`, `document-download`에서 토글·목차·내보내기·원본 이미지 관련 검사 25건씩 Chromium·Firefox·WebKit 총 75건 통과. 별도 임시 Chromium 검사 4건에서는 원본·사본의 업무 문서와 꼬리 메모를 각각 두 계정으로 열고, 한 계정의 펼침과 다른 계정의 접기가 서로 반영되며 하위 토글 상태가 유지되는지 확인했습니다.
+
 ## 2026-11-30 — 미전송을 보존한 프로토콜 6 전환 수신
 
 사내가 일시정지되지 않은 채 외부만 프로토콜 6으로 전환·재개한 운영 사례에서, 사내는 `Pause this writer before accepting a protocol transition`으로 멈추고 그 뒤 저장한 편집 5건이 미전송으로 남았다. 미전송 명령은 본문에 `protocol: 5`가 기록돼 프로토콜 6 상태에서 검증을 통과하지 못하고, 전환 수신은 미전송 0과 "원격 head가 전환 커밋 하나"를 요구해 기존 명령으로는 받을 수 없었다.

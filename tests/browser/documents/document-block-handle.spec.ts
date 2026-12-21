@@ -376,7 +376,7 @@ test("목록 항목을 제목·본문·인용·토글로 바꾸면 그 항목만
   await expect(checks).toHaveText(["남은 일"]);
   await page.screenshot({ path: info.outputPath("converted.png") });
   const converted =
-    "끝 문단\n\n<details open>\n<summary>할 일</summary>\n\n<br />\n\n</details>\n\n> 끝난 일\n\n* [ ] 남은 일";
+    "끝 문단\n\n<details>\n<summary>할 일</summary>\n\n<br />\n\n</details>\n\n> 끝난 일\n\n* [ ] 남은 일";
   await expect
     .poll(() => markdown(page))
     .toMatch(exact(`* 하나\n* 둘\n* 셋\n\n${split}\n\n${converted}`));
@@ -478,7 +478,7 @@ test("하위 항목은 상위 항목 안에서 바뀌고 바꾼 항목의 하위
   );
   await expect(nested).toHaveCount(0);
   const blocks =
-    "* 회의\n\n  > 안건 하나\n\n  안건 둘\n\n  <details open>\n  <summary>안건 셋</summary>\n\n  <br />\n\n  </details>\n* 정리";
+    "* 회의\n\n  > 안건 하나\n\n  안건 둘\n\n  <details>\n  <summary>안건 셋</summary>\n\n  <br />\n\n  </details>\n* 정리";
   await expect.poll(() => markdown(page)).toMatch(exact(blocks));
   // The saved Markdown opens again in the rich editor with the same blocks.
   await detail(page).getByRole("button", { name: "닫기", exact: true }).click();
