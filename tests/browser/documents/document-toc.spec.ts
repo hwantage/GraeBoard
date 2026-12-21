@@ -71,7 +71,7 @@ const markdown = [
   ...Array(20).fill("필요한 권한을 차례로 확인합니다."),
   "## 2. Codex CLI 준비",
   ...Array(20).fill("CLI를 설치하고 로그인합니다."),
-  "<details open>\n<summary><h2>토글 제목</h2></summary>\n\n### 토글 안 제목\n\n토글 본문입니다.\n\n</details>",
+  "<details>\n<summary><h2>토글 제목</h2></summary>\n\n### 토글 안 제목\n\n토글 본문입니다.\n\n</details>",
   "#### 네 번째 수준",
   "##### 다섯 번째 수준",
   "###### 여섯 번째 수준",
@@ -218,7 +218,7 @@ test("목차는 리치 문서 오른쪽에 열고 닫으며 제목으로 이동�
     if (request.method() === "PUT") writes.push(request.url());
   });
   const toggle = rich(detail(page)).locator(".document-toggle");
-  await toggle.getByRole("button", { name: "토글 접기", exact: true }).click();
+  await expect(toggle).toHaveAttribute("data-open", "false");
   const inner = rich(detail(page)).getByRole("heading", {
     name: "토글 안 제목",
   });
@@ -227,6 +227,8 @@ test("목차는 리치 문서 오른쪽에 열고 닫으며 제목으로 이동�
     .getByRole("button", { name: "토글 안 제목" })
     .click();
   await expect(inner).toBeVisible();
+  await expect(toggle).toHaveAttribute("data-view", "open");
+  await expect(toggle).toHaveAttribute("data-open", "false");
   await expect
     .poll(() => headingGap(detail(page), inner, tools))
     .toBeGreaterThanOrEqual(0);
@@ -319,6 +321,11 @@ test("열람자도 목차를 열어 제목으로 이동하고 좁은 화면에�
     .locator(`[data-cell="${taskIds[0]}:title"] .task-document-indicator`)
     .click();
   await expect(rich(detail(page))).toHaveAttribute("contenteditable", "false");
+  const toggle = rich(detail(page)).locator(".document-toggle");
+  await toggle.getByRole("button", { name: "토글 펼치기" }).click();
+  await expect(toggle.locator(".document-toggle-content")).toBeVisible();
+  await expect(toggle).toHaveAttribute("data-open", "false");
+  await expect(toggle).toHaveAttribute("data-view", "open");
   // Read-only, the button is beside the mode switch on the tab row.
   const tabs = detail(page).locator(".document-tabs");
   await expect(tabs.getByRole("button", { name: "목차" })).toBeVisible();
@@ -371,6 +378,9 @@ test("열람자도 목차를 열어 제목으로 이동하고 좁은 화면에�
   if (screenshots)
     await page.screenshot({ path: `${screenshots}/toc-mobile.png` });
   await page.screenshot({ path: info.outputPath("toc-mobile.png") });
+  expect(
+    (await request(page, `/tasks/${taskIds[0]}/documents/main`)).markdown,
+  ).toBe(markdown);
   await toc(detail(page))
     .getByRole("button", { name: "목차 닫기", exact: true })
     .click();

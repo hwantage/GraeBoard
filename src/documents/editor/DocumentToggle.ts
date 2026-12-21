@@ -274,7 +274,7 @@ export const toggleSchema = $nodeSchema("toggle", (ctx) => ({
   content: "toggle_summary toggle_content",
   group: "block",
   defining: true,
-  attrs: { open: { default: true, validate: "boolean" } },
+  attrs: { open: { default: false, validate: "boolean" } },
   parseDOM: [
     {
       tag: "details",
@@ -283,7 +283,7 @@ export const toggleSchema = $nodeSchema("toggle", (ctx) => ({
     {
       tag: "div.document-toggle",
       getAttrs: (dom) => ({
-        open: (dom as HTMLElement).dataset.open !== "false",
+        open: (dom as HTMLElement).dataset.open === "true",
       }),
     },
   ],
@@ -377,9 +377,8 @@ export const toggleContentSchema = $nodeSchema("toggle_content", () => ({
   },
 }));
 
-// Folding a toggle only changes this view, as in Notion: the stored `open`
-// attribute is the state a toggle opens in, and clicking it must not save the
-// document. A toggle shown otherwise carries a `data-view` decoration.
+// Editors save explicit clicks in `open`. Read-only clicks, Enter and TOC
+// navigation can temporarily override it with a `data-view` decoration.
 const toggleFoldKey = new PluginKey<DecorationSet>("toggle-fold");
 function shownOpen(state: EditorState, pos: number, node: Node) {
   const [fold] =
@@ -541,7 +540,7 @@ export function setToggleCommand(level: number): Command {
     const tr = state.tr.replaceWith(
       start,
       $from.after(depth),
-      nodes.toggle.create({ open: true }, [
+      nodes.toggle.create(null, [
         nodes.toggle_summary.create({ level }, block.content),
         content,
       ]),
@@ -692,17 +691,21 @@ export function toggleSummaryView(
   button.addEventListener("click", () => {
     const target = parent();
     if (!target) return;
-    // Everyone folds in their own view; the document itself stays unchanged.
     const open = !shownOpen(view.state, target.pos, target.node);
-    let tr = foldToggle(view.state.tr, target.pos, open);
-    const { from, to } = view.state.selection;
+    const tr = foldToggle(view.state.tr, target.pos, open);
     if (readOnly()) return view.dispatch(tr);
+    // Closing a temporary expansion only clears the decoration.
+    if (open !== target.node.attrs.open) {
+      tr.setNodeMarkup(target.pos, undefined, { ...target.node.attrs, open });
+      closeHistory(tr);
+    }
+    const { from, to } = view.state.selection;
     if (
       !open &&
       from > target.summaryEnd &&
       to <= target.pos + target.node.nodeSize
     )
-      tr = tr.setSelection(TextSelection.create(tr.doc, target.summaryEnd));
+      tr.setSelection(TextSelection.create(tr.doc, target.summaryEnd));
     view.dispatch(tr);
     view.focus();
   });
