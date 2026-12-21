@@ -14,6 +14,7 @@ import {
   sheetCloneUsersWithAvatars,
 } from "../../sheet-clones/sheet-clones.mjs";
 import { readSheetClone } from "../../documents/document-storage.mjs";
+import { sheetCloneEditorUsers } from "../../../shared/sheet-clones/sheet-clone-users.js";
 import { sheetCloneRevision } from "../../sheet-clones/sheet-clone-editing.mjs";
 
 import {
@@ -267,13 +268,10 @@ function browserOperations({
     const task = sheetClone.tasks.find((task) => task.id === taskId);
     requireThat(task, 404, "사본에서 해당 업무를 찾지 못했습니다.");
     const { documents, ...metadata } = task;
-    const people = new Map(teamUsers(s.teamId).map((user) => [user.id, user]));
-    for (const user of sheetClone.users)
-      people.set(user.id, { ...people.get(user.id), ...user });
     return {
       task: metadata,
       settings: sheetClone.settings,
-      users: [...people.values()],
+      users: sheetCloneEditorUsers(teamUsers(s.teamId), sheetClone.users),
       revision: sheetCloneRevision(row.data, sheetClone),
     };
   };

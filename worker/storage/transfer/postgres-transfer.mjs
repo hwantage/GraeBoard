@@ -7,6 +7,7 @@ import {
 import { canonical, digest } from "../../../server/sync/core/protocol.mjs";
 import { pack } from "../../../shared/formatting/compact.js";
 import { taskDataRows } from "../../../shared/transfer/task-data.js";
+import { sheetCloneUsers } from "../../../shared/sheet-clones/sheet-clone-users.js";
 import {
   fieldsFor,
   weeksForPeriod,
@@ -80,6 +81,7 @@ export class PostgresTransferRepository {
         ? body.format === "json-data"
           ? {
               ...sheetClone.payload.data,
+              users: sheetCloneUsers(sheetClone.payload.data),
               revision: await copyRevision(s, sheetClone),
             }
           : await sheetCloneView(s, sheetClone)
@@ -163,6 +165,7 @@ export class PostgresTransferRepository {
         for (const row of await s.list("sheetClone"))
           if (row.payload.year === year) {
             const data = structuredClone(row.payload.data);
+            data.users = sheetCloneUsers(data);
             data.tasks = data.tasks.map((t) => ({
               ...t,
               documents: docs
@@ -582,26 +585,23 @@ export class PostgresTransferRepository {
             409,
             "이미 반영한 가져오기입니다.",
           );
+          const next = {
+            ...data,
+            tasks: [...data.tasks, ...tasks],
+            settings,
+            view: {
+              ...data.view,
+              rowHeights: { ...data.view.rowHeights, ...rowHeights },
+              hiddenRows: [...data.view.hiddenRows, ...hiddenRows],
+            },
+          };
+          next.users = sheetCloneUsers({
+            ...next,
+            users: [...sheetCloneUsers(data), ...users],
+          });
           await s.put("sheetClone", existing.key, {
             ...existing.payload,
-            data: {
-              ...data,
-              tasks: [...data.tasks, ...tasks],
-              settings,
-              users: [
-                ...new Map(
-                  [...data.users, ...users].map(({ id, name }) => [
-                    id,
-                    { id, name },
-                  ]),
-                ).values(),
-              ],
-              view: {
-                ...data.view,
-                rowHeights: { ...data.view.rowHeights, ...rowHeights },
-                hiddenRows: [...data.view.hiddenRows, ...hiddenRows],
-              },
-            },
+            data: next,
           });
         } else {
           await s.put("sheetClone", [newCopyId], {
@@ -612,7 +612,7 @@ export class PostgresTransferRepository {
             createdAt: new Date().toISOString(),
             data: {
               tasks,
-              users: users.map(({ id, name }) => ({ id, name })),
+              users: sheetCloneUsers({ tasks, users, view, settings }),
               view,
               settings,
             },
