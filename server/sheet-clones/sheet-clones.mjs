@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 import { propertiesFor } from "../../shared/domain.js";
+import { sheetCloneUsers } from "../../shared/sheet-clones/sheet-clone-users.js";
 import { stringify, parseCompact } from "../../shared/formatting/compact.js";
 import { requireFreeSheetCloneName } from "../../shared/sheet-clones/sheet-clone-names.js";
 import { sheetCloneNameSchema } from "../../shared/validation.js";
@@ -31,27 +32,10 @@ export function requireUniqueSheetCloneName(
 // 프로필 이미지·색상·권한과 보고서에 등장하지 않는 팀원은 복사하지 않는다.
 export function encodeSheetClone({ tasks, users, view, settings }) {
   const { insights, ...snapshotSettings } = settings || {};
-  const memberKeys = new Set([
-    "owner",
-    "supporters",
-    ...propertiesFor(settings, true)
-      .filter((property) => property.kind === "member")
-      .map((property) => property.id),
-  ]);
-  const referenced = new Set();
-  const remember = (value) => {
-    for (const id of Array.isArray(value) ? value : [value])
-      if (id) referenced.add(id);
-  };
-  for (const task of tasks)
-    for (const key of memberKeys) remember(task.cells[key]?.value);
-  for (const key of memberKeys) remember(view.propertyFilters?.[key]);
   return gzipSync(
     stringify({
       tasks,
-      users: users
-        .filter((user) => referenced.has(user.id))
-        .map(({ id, name }) => ({ id, name })),
+      users: sheetCloneUsers({ tasks, users, view, settings }),
       view,
       settings: snapshotSettings,
     }),

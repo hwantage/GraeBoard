@@ -55,7 +55,11 @@ test(
           await inside("/tasks", {
             teamId,
             year: 2026,
-            fields: { title: "Row " + i },
+            fields: {
+              title: "Row " + i,
+              // The only assigned row is not read by the first partial edit.
+              ...(i === 2 ? { owner: tasks[0].createdBy } : {}),
+            },
           }),
         ).task,
       );
@@ -156,6 +160,10 @@ test(
       same = async () => {
         const [a, b] = [ok(await inside(path)), ok(await outside(path))];
         assert.deepEqual(plain(a), plain(b));
+        assert.deepEqual(
+          a.users.map(({ id, name }) => ({ id, name })),
+          b.users,
+        );
         assert.equal(
           stateHash(f.internalStore().readState()),
           stateHash(await f.pgStore.readState(teamId)),
@@ -212,6 +220,8 @@ test(
     // revision; its command carries that row alone.
     let at = await revisions();
     const edited = await edit(outside, [cell(tasks[1].id, "outside")]);
+    const owner = { id: tasks[0].createdBy, name: "Inside" };
+    assert.deepEqual(edited.users, [owner]);
     // The save read that row, not the copy, and answered that row with the
     // revision a later read of the copy gives.
     assert.deepEqual(wholeReads(), []);
@@ -289,7 +299,9 @@ test(
       sheetCloneTask: 5,
     });
     await f.settle();
-    assert.equal(plain(await same()).tasks.length, 5);
+    const deleted = await same();
+    assert.equal(plain(deleted).tasks.length, 5);
+    assert.deepEqual(deleted.users, []);
     const entry = ok(
       await outside(`/audit?teamId=${teamId}&sheetId=${sheetClone.id}`),
     ).entries.find((item) => item.restorableTaskIds.length);
@@ -300,7 +312,9 @@ test(
       }),
     );
     await f.settle();
-    merged = plain(await same());
+    const restored = await same();
+    assert.deepEqual(restored.users, [owner]);
+    merged = plain(restored);
     assert.equal(merged.tasks.length, 6);
     assert.deepEqual(
       merged.tasks.find((task) => task.id === tasks[2].id).rules,

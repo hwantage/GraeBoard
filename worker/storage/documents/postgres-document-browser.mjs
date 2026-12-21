@@ -9,6 +9,10 @@ import { yearSchema } from "../../../shared/validation.js";
 import { hasDocumentContent } from "../../../shared/documents/task-documents.js";
 import { propertiesFor } from "../../../shared/domain.js";
 import {
+  sheetCloneEditorUsers,
+  sheetCloneUsers,
+} from "../../../shared/sheet-clones/sheet-clone-users.js";
+import {
   documentBrowserPage,
   documentPreview,
 } from "../../../server/storage/documents/document-browser-service.mjs";
@@ -91,19 +95,26 @@ export class PostgresDocumentBrowserRepository {
             ? await taskList(s, { year })
             : sheetClone.payload.data.tasks,
         settings = sheetClone?.payload.data.settings || (await settingsFor(s));
+      const sourceUsers = sheetClone
+        ? sheetCloneUsers(sheetClone.payload.data)
+        : users;
       if (kind === "task") {
         const task = tasks.find((t) => t.id === query.taskId);
         assert(task, 404, "업무를 찾을 수 없습니다.");
         return {
           task,
           settings,
-          users,
+          users: sheetClone
+            ? sheetCloneEditorUsers(
+                users.filter((u) => u.teamIds?.includes(teamId)),
+                sourceUsers,
+              )
+            : users,
           ...(sheetClone
             ? { revision: await copyRevision(s, sheetClone) }
             : {}),
         };
       }
-      const sourceUsers = sheetClone?.payload.data.users || users;
       // The source's documents grouped by task once, not filtered per task.
       const owner = source === "live" ? 1 : 2,
         byTask = new Map();

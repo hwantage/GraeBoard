@@ -4,6 +4,7 @@ import {
 } from "../../../server/storage/history/history-service.mjs";
 import { assert } from "../../control/access.mjs";
 import { unpackSheetClonePayload } from "../../../shared/sheet-clones/sheet-clone-sync-data.js";
+import { sheetCloneUsers } from "../../../shared/sheet-clones/sheet-clone-users.js";
 import { taskView } from "../../sheet/task-view.mjs";
 import { sheetCloneView } from "../../sheet-clones/sheet-clones.mjs";
 import { TaskBusinessService } from "../../../server/storage/tasks/task-service.mjs";
@@ -246,14 +247,18 @@ export class PostgresHistoryRepository {
               (t) => !sheetClone.payload.data.tasks.some((n) => n.id === t.id),
             );
           assert(restore.length, 409, "복원할 업무가 없습니다.");
+          const data = sheetClone.payload.data;
+          const tasks = [...data.tasks, ...restore].sort(
+            (a, b) => a.position - b.position,
+          );
+          const users = sheetCloneUsers({
+            ...data,
+            tasks,
+            users: [...sheetCloneUsers(data), ...change.before.data.users],
+          });
           const saved = await s.put("sheetClone", sheetClone.key, {
             ...sheetClone.payload,
-            data: {
-              ...sheetClone.payload.data,
-              tasks: [...sheetClone.payload.data.tasks, ...restore].sort(
-                (a, b) => a.position - b.position,
-              ),
-            },
+            data: { ...data, tasks, users },
           });
           for (const c of row.changes.filter(
             (c) => c.entity === "document" && c.before,

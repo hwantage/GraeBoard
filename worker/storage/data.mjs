@@ -355,6 +355,32 @@ export class DataSession {
     });
     return view;
   }
+  // A partial edit can remove the last reference to a person. Read just the
+  // distinct member values in the other rows, never their styles or documents.
+  // As in copyRowIndex, parse exceptional non-jsonb strings in JS.
+  async copyMemberRows(key, rowIds, memberKeys) {
+    const { rows } = await this.tx.query(
+      `SELECT DISTINCT CASE WHEN payload ~ $4 THEN payload END AS whole,
+         CASE WHEN payload ~ $4 THEN NULL ELSE
+           (SELECT jsonb_object_agg(k, jsonb_build_object('value', cell->'value'))
+              FROM jsonb_each(payload::jsonb->'cells') AS fields(k,cell)
+             WHERE k=ANY($5::text[]))
+         END AS members
+       FROM site_entities WHERE team_id=$1 AND entity='sheetCloneTask'
+         AND deleted=0 AND left(entity_key,length($2))=$2
+         AND NOT (entity_key=ANY($3::text[]))`,
+      [
+        this.teamId,
+        childPrefix(key),
+        [...rowIds].map((id) => JSON.stringify([key[0], id])),
+        "\\\\u(0000|[dD][89a-fA-F])",
+        [...memberKeys],
+      ],
+    );
+    return rows.map((row) =>
+      row.whole ? JSON.parse(row.whole) : { cells: row.members || {} },
+    );
+  }
   // The live rows of a copy stored as row records without their content:
   // each row's ID and site revision, and with `positions` what orders it.
   // A payload jsonb cannot read (see sheetCloneSummaries) is parsed here.

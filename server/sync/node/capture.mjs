@@ -8,7 +8,11 @@ import { HttpError } from "../../../shared/validation.js";
 import { LINK_METADATA_COLUMNS } from "../../../shared/sync/sync-team-store.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import { readEntity, isCalendarDocument } from "./entities.mjs";
+import {
+  readEntity,
+  isCalendarDocument,
+  withSharedSheetCloneUsers,
+} from "./entities.mjs";
 import { makeOperation, entityReferences } from "../core/operations.mjs";
 import {
   entityId,
@@ -211,6 +215,27 @@ export function installCapture(db, { onPending = () => {} } = {}) {
       typeof place.title === "string"
       ? { title: place.title, position: place.position }
       : null;
+  };
+  // The parent may be a packed protocol 3 copy or just the metadata of a
+  // split copy. A second save compares against the preceding queued edit.
+  const sharedCopyUsers = (teamId, key, pending) => {
+    const path = pending
+      ? `$.changes[${Number(pending.version.slice(pending.opId.length + 1))}].desired.data`
+      : "$.data";
+    const select =
+      "SELECT coalesce(json_extract(payload,?),json_extract(payload,?)) AS users FROM ";
+    const paths = [path + ".users", path + ".$data.users"];
+    const row = pending
+      ? prepare(select + "sync_outbox WHERE op_id=? AND team_id=?").get(
+          ...paths,
+          pending.opId,
+          teamId,
+        )
+      : prepare(
+          select +
+            "sync_entities WHERE team_id=? AND entity='sheetClone' AND entity_key=? AND deleted=0",
+        ).get(...paths, teamId, canonical(key));
+    return row?.users ? JSON.parse(row.users) : null;
   };
   // A weekly item removed from a person's week has no row here, while shared
   // state keeps it as a deleted record under the same key (person, week,
@@ -457,6 +482,25 @@ export function installCapture(db, { onPending = () => {} } = {}) {
             styles,
             sheetClones: afterSheetClones,
           });
+        if (item.entity === "sheetClone" && item.value) {
+          const original = beforeSheetClones.get(
+            item.teamId + ":" + item.key[0],
+          )?.data;
+          const users = sharedCopyUsers(
+            item.teamId,
+            item.key,
+            prior.get(item.teamId + key),
+          );
+          if (original && users?.length > original.users.length) {
+            group.before[key] = withSharedSheetCloneUsers(
+              item.value,
+              users,
+              original,
+            );
+            if (group.before[key] !== item.value)
+              after = withSharedSheetCloneUsers(after, users, original);
+          }
+        }
         // A calendar document is created only by saving its body, and only its
         // body changes: renaming the entry leaves the document's title alone,
         // as on the external site.
