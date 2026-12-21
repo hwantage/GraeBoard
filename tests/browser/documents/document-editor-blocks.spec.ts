@@ -222,6 +222,10 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
   await page.keyboard.press("Enter");
   const toggle = rich(page).locator(".document-toggle");
   await expect(toggle).toHaveCount(1);
+  await expect(toggle.locator(".document-toggle-content")).toBeHidden();
+  await expect(
+    toggle.getByRole("button", { name: "토글 펼치기" }),
+  ).toHaveAttribute("aria-expanded", "false");
   await expect(slashMenu(page)).toHaveCount(0);
   await expect(rich(page)).not.toContainText("/토글");
   await rich(page).pressSequentially("접는 제목");
@@ -236,10 +240,10 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
   await expect
     .poll(async () => (await document(page)).markdown)
     .toContain(
-      "<details open>\n<summary>접는 제목</summary>\n\n숨긴 내용\n\n</details>",
+      "<details>\n<summary>접는 제목</summary>\n\n숨긴 내용\n\n</details>",
     );
-  // Folding changes only this view, as in Notion: nothing is saved, and the
-  // fold stays while the rest of the document is edited.
+  // Enter opened the body only for typing. Closing it clears that view.
+  await expect(toggle.locator(".document-toggle-content")).toBeVisible();
   const folded = (await document(page)).revision;
   const writes: string[] = [];
   const recordWrite = (request: Request) => {
@@ -252,7 +256,8 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
   await expect(
     toggle.getByRole("button", { name: "토글 펼치기", exact: true }),
   ).toHaveAttribute("aria-expanded", "false");
-  await expect(toggle).toHaveAttribute("data-open", "true");
+  await expect(toggle).toHaveAttribute("data-open", "false");
+  await expect(toggle).not.toHaveAttribute("data-view");
   await expect(detail(page).locator(".document-save-state")).toHaveText(
     "저장됨",
   );
@@ -260,22 +265,17 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
   expect(writes).toEqual([]);
   expect((await document(page)).revision).toBe(folded);
   page.off("request", recordWrite);
-  await toggle.locator(".document-toggle-title").click();
-  await settleRichSelection(page);
-  await page.keyboard.press("End");
+  // Folding with the caret in the body moves it to the end of the title.
   await page.keyboard.insertText("!");
   await expect
     .poll(async () => (await document(page)).markdown)
-    .toContain("<details open>\n<summary>접는 제목!</summary>");
+    .toContain("<details>\n<summary>접는 제목!</summary>");
   await expect(toggle.locator(".document-toggle-content")).toBeHidden();
   await raw(page);
   await expect(source(page)).toHaveValue(
-    /<details open>\n<summary>접는 제목!<\/summary>\n\n숨긴 내용\n\n<\/details>/,
+    /<details>\n<summary>접는 제목!<\/summary>\n\n숨긴 내용\n\n<\/details>/,
   );
   await richMode(page);
-  // A new view opens the toggle as stored.
-  await expect(toggle.locator(".document-toggle-content p")).toBeVisible();
-  await toggle.getByRole("button", { name: "토글 접기", exact: true }).click();
   await expect(toggle.locator(".document-toggle-content")).toBeHidden();
   await toggle
     .getByRole("button", { name: "토글 펼치기", exact: true })
@@ -291,7 +291,7 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
   );
   await expect
     .poll(async () => (await document(page)).markdown)
-    .toContain("<summary><h2>접는 제목!</h2></summary>");
+    .toContain("<details open>\n<summary><h2>접는 제목!</h2></summary>");
   await detail(page)
     .getByRole("combobox", { name: "문서 블록" })
     .selectOption("paragraph");
@@ -305,9 +305,66 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
     .click();
   await expect(toggle).toHaveCount(1);
   await close(page);
+});
 
+test("편집자가 토글을 펼치고 접으면 원문과 다시 연 문서에 반영되고 실행취소할 수 있다", async ({
+  page,
+}) => {
+  const closed = "<details>\n<summary>제목</summary>\n\n본문\n\n</details>\n";
+  const opened = closed.replace("<details>", "<details open>");
+  await save(page, taskIds[0], closed);
+  await open(page);
+  const toggle = rich(page).locator(".document-toggle");
+  const button = toggle.getByRole("button");
+  const body = toggle.locator(".document-toggle-content");
+  await expect(body).toBeHidden();
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(async () => (await document(page)).markdown).toBe(opened);
+  await raw(page);
+  await expect(source(page)).toHaveValue(opened);
+  await richMode(page);
+  await expect(body).toBeVisible();
+  await close(page);
+  await open(page);
+  await expect(body).toBeVisible();
+
+  await button.click();
+  await expect(body).toBeHidden();
+  await detail(page).getByRole("button", { name: "문서 실행취소" }).click();
+  await expect(body).toBeVisible();
+  await detail(page).getByRole("button", { name: "문서 재실행" }).click();
+  await expect(body).toBeHidden();
+  await close(page);
+  expect((await document(page)).markdown).toBe(closed);
+  await open(page);
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await expect(body).toBeHidden();
+});
+
+test("편집자가 연속으로 토글을 여닫아 원문이 같으면 문서를 저장하지 않는다", async ({
+  page,
+}) => {
+  const saved = await save(
+    page,
+    taskIds[0],
+    "<details open>\n<summary>제목</summary>\n\n본문\n\n</details>\n",
+  );
+  await open(page);
+  const button = rich(page).locator(".document-toggle-button");
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await close(page);
+  expect((await document(page)).revision).toBe(saved.revision);
+});
+
+test("중첩 토글의 펼침은 따로 저장하고 지원하지 않는 속성은 원문에 보존한다", async ({
+  page,
+}) => {
   // Markdown written elsewhere: same-line bodies, inline marks, nesting and
-  // the closed state all open in the rich editor. Unfolding saves nothing.
+  // the closed state all open in the rich editor.
   const elsewhere =
     "앞 문단\n\n<details>\n<summary>**굵은** 제목</summary>\n내용 한 줄\n\n* 목록 항목\n\n<details open>\n<summary><h3>안쪽</h3></summary>\n\n안쪽 내용\n\n</details>\n\n</details>\n\n뒤 문단";
   await save(page, taskIds[1], elsewhere);
@@ -325,10 +382,17 @@ test("토글은 / 메뉴와 문서 블록으로 만들고 접고 펼치며 detai
   await expect(
     outer.locator(".document-toggle h3.document-toggle-summary"),
   ).toHaveText("안쪽");
-  await raw(page);
-  await expect(source(page)).toHaveValue(exact(elsewhere));
+  const inner = outer.locator(".document-toggle");
+  await expect(inner.locator(".document-toggle-content")).toBeVisible();
+  await inner.getByRole("button", { name: "토글 접기" }).click();
   await close(page);
-  expect((await document(page, taskIds[1])).markdown).toBe(elsewhere);
+  const saved = (await document(page, taskIds[1])).markdown;
+  expect(saved).toContain("<details open>\n<summary>**굵은** 제목</summary>");
+  expect(saved).toContain("<details>\n<summary><h3>안쪽</h3></summary>");
+  await open(page, taskIds[1]);
+  await expect(inner).toBeVisible();
+  await expect(inner.locator(".document-toggle-content")).toBeHidden();
+  await close(page);
 
   // Unsupported attributes keep the document in the Markdown source editor.
   const unsupported =

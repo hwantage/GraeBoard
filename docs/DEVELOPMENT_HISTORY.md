@@ -18,11 +18,31 @@
 - [문서 편집과 리뷰 설정](#문서-편집과-리뷰-설정)
 - [문서 정리](#문서-정리)
 
+## 2026-12-21 — 사본 사용자 목록 통일과 필터 변경 시 잘못된 충돌 방지
+
+사본의 멤버 셀과 필터가 참조하는 사람만 저장하도록 사내·외부 규칙을 통일했다. 외부 사본 조회·편집·반출에서 무관한 사람을 제외하고, 이력 복구 시 삭제한 행의 이름을 복원한다. 기존 사본의 명단 차이만으로 사내 편집이나 재연결이 충돌하지 않도록 동기화 명령을 보정했다. 스키마·프로토콜 변경과 운영 데이터 일괄 수정은 없다.
+
+운영 사본 8개의 참조 정보로 메모리에서 필터 변경을 재현했다. 기존 방식의 충돌 2건이 수정 후 0건이었고, 다른 쪽의 실제 변경은 충돌로 남았다. 임시 SQLite·PostgreSQL 회귀 검사 8건과 양방향 동기화 통합 검사, 사본·내보내기·문서 탐색·동기화 브라우저 검사 198건, 구조·의존성 검사, 일반·Edge 빌드를 통과했다.
+
+## 2026-12-21 — MD 문서의 새 토글을 접고 편집자가 선택한 상태를 원문에 저장
+
+[구현 계획](tasks/document-toggle-state.md)에 따라 `DocumentToggle.ts`에서 새 토글은 `<details>`로 만들고, 편집자가 화살표로 펼치면 `<details open>`, 접으면 `<details>`로 저장합니다. 저장된 상태는 같은 문서를 여는 팀원에게도 보입니다. 기존 토글은 원문에 있는 상태를 유지합니다. DB·API·Markdown 형식 변경과 기존 문서 일괄 변환은 없습니다.
+
+2026-11-06에는 외부 서버 부하를 줄이기 위해 화살표 조작을 화면에만 적용했습니다. 이번에는 편집자가 화살표로 바꾼 상태를 본문 자동 저장과 실행취소에 연결했습니다. 읽기 전용 조작과 Enter·목차 이동에 따른 임시 펼침은 화면에만 적용합니다. 자동 저장 전에 원문이 이전과 같아지면 쓰기를 건너뜁니다.
+
+- Node.js 22.23.1, npm 10.9.8, PostgreSQL 17.11에서 `npm run check:structure`(오류 0), `npm run check:architecture`(위반 0), `npm run build`, `npm run build:edge` 통과. `TEST_PG_BIN=/opt/homebrew/opt/postgresql@17/bin npm test` 1,044건 통과, 실패·취소·건너뜀 0건.
+- 수정 전 Chromium에서 초기 펼침과 단일·중첩 토글 상태 미저장을 신규 검사 3건으로 재현했습니다. 첫 통합 검사에서 실행 셸의 Node.js 22.17.1로 Playwright 수집이 실패해(`Unexpected module status 3`) 22.23.1로 빌드와 검사를 다시 실행했습니다.
+- `tests/browser/documents/`의 `document-editor-blocks`, `document-block-handle`, `document-toc`, `task-documents`, `document-download`에서 토글·목차·내보내기·원본 이미지 관련 검사 25건씩 Chromium·Firefox·WebKit 총 75건 통과. 별도 임시 Chromium 검사 4건에서는 원본·사본의 업무 문서와 꼬리 메모를 각각 두 계정으로 열고, 한 계정의 펼침과 다른 계정의 접기가 서로 반영되며 하위 토글 상태가 유지되는지 확인했습니다.
+
 ## 2026-11-30 — 미전송을 보존한 프로토콜 6 전환 수신
 
 사내가 일시정지되지 않은 채 외부만 프로토콜 6으로 전환·재개한 운영 사례에서, 사내는 `Pause this writer before accepting a protocol transition`으로 멈추고 그 뒤 저장한 편집 5건이 미전송으로 남았다. 미전송 명령은 본문에 `protocol: 5`가 기록돼 프로토콜 6 상태에서 검증을 통과하지 못하고, 전환 수신은 미전송 0과 "원격 head가 전환 커밋 하나"를 요구해 기존 명령으로는 받을 수 없었다.
 
 사용자 승인(DB 변경 지침)에 따라, 사내 SQLite가 일시정지 상태에서 5→6 전환을 받을 때 미전송 일반 명령의 `protocol`·`reducer` 표시를 전환 반영과 같은 트랜잭션에서 6으로 바꾸도록 했다. 명령 ID·내용·순서와 게시가 끝난 행, 스키마·DB 버전은 그대로다. 충돌 해결 명령이 미전송에 있거나 다른 대상 프로토콜이면 기존처럼 거절한다. `upgrade`는 확인한 head의 바로 다음 커밋을 전환으로 검증해 그 커밋까지만 반영하므로, 상대가 전환 뒤 게시한 커밋이 있어도 수신하고 나머지는 재개 후 일반 수신으로 받는다. 외부(PostgreSQL) 수신과 전환 게시 경로의 미전송 0 조건은 바꾸지 않았다. 과거의 "미완료 상태를 위한 런타임 분기를 만들지 않는다"는 방침의 예외이며 범위는 이 한 경로다.
+
+검증: 이 Windows 개발 PC에서는 동기화 통합 검사가 실행되지 않아(로컬 저장소 경로 판별·CRLF 체크아웃) Linux 컨테이너(Node 22, PostgreSQL 18, LF 소스)에서 실행했다. 최종 코드로 `worker-operator-upgrade`·`sync-integration`·`sync-v2-transition`·`sync-upgrade-write-guard`·`sync-checkpoint` 5개 파일 36건이 pass/fail 0이었다. 신규 검사는 코어 1건(임시 Git 저장소), SQLite 두 사이트 1건(미전송 보존 → 전환 수신 → 재실행 → 재개 후 수렴), 실제 PostgreSQL 외부와 SQLite 사내의 기존 전환 시나리오에 추가한 미전송 보존 단계다. `check:structure`·`check:architecture`·`tsc -b`·`build:edge`와 PR의 structure 검사가 통과했다. 운영 장애 긴급 반영이라 전체 Node 검사는 완료하지 못했다. 고정 전환 소스에 의존하는 7개 파일은 컨테이너에서 의존성을 설치할 수 없어 제외했고, 나머지는 651건(실패 4건) 시점에 중단했다. 그 4건(문서 계약·Edge gateway·외부 승인·이미지 정규화)은 수정 전 커밋 1f2dd76에서도 같은 컨테이너에서 동일하게 실패했다(양쪽 15건 중 4건). 프런트 `npm run build`의 canvaslide 단계와 브라우저 검사는 이 PC에서 확인하지 못했다.
+
+운영 반영(2026-11-30, 한국 시각): 14:04 `release` 병합(38a2bd6, release-2026-11-30-2)과 외부 배포 성공 뒤 사내 서버를 재시작했다. 14:33·14:41의 사내 수신 명령은 `Protocol upgrade requires the exact state and no pending/held commands or unresolved conflicts`로 거절됐다. 그사이 공유 `sync-v1`이 전환 이전(03de5c3)으로 되돌려져 있었고(이전 head는 `maintenance/protocol6-rewound-20261130-37e1dc7bcf93`에 보관), 원격 head가 사내 head와 같아 명령이 수신이 아닌 게시 경로로 들어가 미전송 검사에 걸린 것이다. 운영 DB를 읽기 전용으로 연 진단에서 미해결 충돌 0건(전체 120건), 미전송 5건 모두 프로토콜 5 일반 명령임을 확인했다. `sync-v1`을 37e1dc7로 fast-forward한 뒤 14:56 사내가 전환(a052a0d, 결과 해시 c04efa75…)을 수신하고 5건을 옮겼다(`carried: 5`). 14:58 재개 후 사내는 외부의 뒤 커밋 3개를 받고 5건을 efd21e7로 게시했으며 미전송 0·오류 없음을 조회로 확인했다. 외부 재개와 양쪽 화면 확인, 전환 후 백업은 운영 담당자가 수행한다.
 
 ## 2026-11-30 — 외부 동기화 재개 시 공유 이력 확인
 

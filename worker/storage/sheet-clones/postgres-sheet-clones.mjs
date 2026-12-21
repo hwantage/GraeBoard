@@ -26,6 +26,10 @@ import {
 } from "../../../shared/validation.js";
 import { digestShared, equal } from "../../../server/sync/core/protocol.mjs";
 import { requireFreeSheetCloneName } from "../../../shared/sheet-clones/sheet-clone-names.js";
+import {
+  sheetCloneMemberKeys,
+  sheetCloneUsers,
+} from "../../../shared/sheet-clones/sheet-clone-users.js";
 import { assert } from "../../control/access.mjs";
 import {
   settingsFor,
@@ -92,6 +96,7 @@ export async function sheetCloneView(s, row) {
     referenceDate: p.referenceDate,
     createdAt: p.createdAt,
     ...data,
+    users: sheetCloneUsers(data),
     tasks,
     revision: await copyRevision(s, row),
   };
@@ -151,6 +156,14 @@ async function edit(ctx, s, teamId, sheetCloneId, body, changesOnly, all) {
     "다른 사용자가 사본을 수정했습니다. 입력은 유지됩니다.",
   );
   const data = structuredClone(row.payload.data),
+    otherRows =
+      !all && data.users.length
+        ? await s.copyMemberRows(
+            key,
+            named.ids,
+            sheetCloneMemberKeys(data.settings),
+          )
+        : [],
     lists = await documentListsUnder(
       s,
       ["sheetClone", sheetCloneId],
@@ -174,6 +187,9 @@ async function edit(ctx, s, teamId, sheetCloneId, body, changesOnly, all) {
   const available = (await ctx.controlStore.members(teamId)).filter((row) =>
     ["lead", "member"].includes(row.role),
   );
+  // Old copies can include unrelated people. Do not let those entries
+  // authorize an assignment or shadow a new assignee's current name.
+  data.users = sheetCloneUsers(data, otherRows);
   const prepared = prepareSheetCloneEdits({
     sheetClone: { ...data, tasks: [...before.values()] },
     operations: body.operations,
@@ -192,7 +208,6 @@ async function edit(ctx, s, teamId, sheetCloneId, body, changesOnly, all) {
       tasks.filter((task) => before.get(task.id) !== task).map((t) => t.id),
     ),
     removed = [...before.keys()].filter((id) => !remainingIds.has(id));
-  data.users = [...prepared.people.values()];
   // Nothing was written since: the rows read above are still current.
   for (const doc of lists.rows)
     if (!remainingIds.has(doc.key[2]))
@@ -225,6 +240,10 @@ async function edit(ctx, s, teamId, sheetCloneId, body, changesOnly, all) {
     })),
   }));
   if (body.view) data.view = viewSchema.parse(body.view);
+  data.users = sheetCloneUsers(
+    { ...data, users: [...prepared.people.values()] },
+    otherRows,
+  );
   const payload = {
       ...row.payload,
       year: body.view?.year ?? row.payload.year,
@@ -373,6 +392,7 @@ async function execute(ctx, command, body, sheetCloneId, options) {
             settings: await settingsFor(s),
           };
         }
+        data.users = sheetCloneUsers(data);
         // Insights belongs to the live team, never to a frozen sheet snapshot.
         if (data.settings) delete data.settings.insights;
         // Only the documents being copied, grouped by task once: not every

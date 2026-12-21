@@ -1,5 +1,7 @@
 import { channel } from "node:diagnostics_channel";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { sheetCloneUsers } from "../../../shared/sheet-clones/sheet-clone-users.js";
 import { sheetCloneSplitter, applicationEntities } from "../core/versions.mjs";
 import { expandStyle } from "../../../shared/formatting/compact.js";
 import {
@@ -541,6 +543,26 @@ export function allEntities(
   return result;
 }
 const COPY_FORMATTING = ["sheetCloneFormat", "sheetCloneRule"];
+
+// SQLite omits unreferenced people, while older external copies can still
+// carry them. Restore only an exact projection of the original roster. A
+// changed name, order or assignment must reach the normal conflict checks.
+export function withSharedSheetCloneUsers(record, users, original) {
+  if (!record || record.deleted || !original) return record;
+  const data = unpackSheetCloneData(record.payload.data);
+  if (
+    users.length <= data.users.length ||
+    !isDeepStrictEqual(sheetCloneUsers({ ...original, users }), data.users)
+  )
+    return record;
+  return {
+    ...record,
+    payload: {
+      ...record.payload,
+      data: packSheetCloneData({ ...data, users }),
+    },
+  };
+}
 // The local data as the after-image of `before`, shared state with this site's
 // pending commands, for the command that reconnection and recovery make of the
 // changes never captured. A shared record missing locally is a deletion except:
@@ -561,6 +583,7 @@ export function localAfterImage(db, link, before, exclusions = []) {
       .filter((record) => record.entity === "sheetClone" && !record.deleted)
       .map((record) => record.key[0]),
   );
+  let copies;
   for (const [key, previous] of Object.entries(before)) {
     if (isExcluded(previous, before, exclusions)) delete after[key];
     else if (!after[key])
@@ -571,6 +594,20 @@ export function localAfterImage(db, link, before, exclusions = []) {
           living.has(previous.key[0]))
           ? previous
           : null;
+    else if (previous.entity === "sheetClone" && !previous.deleted) {
+      const users = unpackSheetCloneData(previous.payload.data).users;
+      if (
+        users.length >
+        unpackSheetCloneData(after[key].payload.data).users.length
+      ) {
+        copies ??= applicationEntities(before);
+        after[key] = withSharedSheetCloneUsers(
+          after[key],
+          users,
+          unpackSheetCloneData(copies[key].payload.data),
+        );
+      }
+    }
   }
   return after;
 }

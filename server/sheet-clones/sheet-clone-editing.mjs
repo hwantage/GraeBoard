@@ -15,7 +15,8 @@ import {
 } from "../../shared/sheet-clones/sheet-clone-editing.js";
 import { transaction, audit, parse } from "../db.mjs";
 import { taskAuditSnapshot } from "../../shared/formatting/formatting.js";
-import { propertiesFor, canContribute } from "../../shared/domain.js";
+import { canContribute } from "../../shared/domain.js";
+import { sheetCloneMemberKeys } from "../../shared/sheet-clones/sheet-clone-users.js";
 import {
   changeSchema,
   copiedRowSchema,
@@ -158,9 +159,7 @@ export function editSheetClone(
           user.id,
         ),
       }).tasks.map(taskAuditSnapshot);
-      const memberKeys = propertiesFor(sheetClone.settings, true)
-        .filter((p) => p.kind === "member")
-        .map((p) => p.id);
+      const memberKeys = [...sheetCloneMemberKeys(sheetClone.settings)];
       const deletedMemberIds = new Set(
         deletedTasks.flatMap((task) =>
           memberKeys.flatMap((key) => task.cells[key]?.value || []),

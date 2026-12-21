@@ -506,7 +506,11 @@ test(
             year: 2026,
             name: "Copy",
             referenceDate: "2026-10-27",
-            view: defaultView(2026),
+            // The row has no member cells. Only this filter names the admin.
+            view: {
+              ...defaultView(2026),
+              propertyFilters: { owner: [adminId] },
+            },
             taskIds: [task.id],
           })
         ).status,
@@ -517,10 +521,8 @@ test(
         .find((c) => c.entity === "sheetClone" && c.key[0] === sheetCloneId);
       // The command carries sheetClone data in the shared-dictionary storage form.
       assert.deepEqual(
-        Object.keys(
-          unpackSheetCloneData(sheetCloneOperation.desired.data).users[0],
-        ).sort(),
-        ["id", "name"],
+        unpackSheetCloneData(sheetCloneOperation.desired.data).users,
+        [{ id: adminId, name: "Admin" }],
       );
       assert.doesNotMatch(
         JSON.stringify(sheetCloneOperation.desired),
