@@ -307,6 +307,8 @@ SQLite의 `styles(id,data)`에는 같은 내용의 축약 서식 JSON을 한 번
 
 화면의 `View`와 사본은 표 배치와 필터 조건을 합친 사본입니다. JSON 반출은 `views`에 표 배치, `filters`에 조회 가능한 공용·본인 개인용 필터, `currentFilters`에 본인의 조건·선택을 각각 담습니다. 다른 사용자의 개인용 필터는 포함하지 않습니다. 현재 범위 내보내기는 선택한 업무와 열만 포함하며 전체 반출을 대신하지 않습니다.
 
+사본의 `view`에 저장된 기간은 처음 열 때의 기본값입니다. 이후 선택한 `year`, `startMonth`, `fromMonth`, `toMonth`, `fromWeek`, `toWeek`, `hiddenWeeks`, `collapsedMonths`는 브라우저의 `localStorage` 키 `weekly-plan:sheet-clone-period:<사용자 ID>:<팀 ID>:<사본 ID>`에만 기록합니다. 원본의 개인 보기, 사본의 공유 데이터와 Git 동기화 형식은 그대로 유지합니다.
+
 `fromWeek`·`toWeek`는 월요일 날짜 키 또는 제한 없음을 뜻하는 빈 문자열입니다. 월 범위와 함께 표시할 주차를 제한합니다. `frozenColumns`는 왼쪽에서 고정할 업무 정보 열 수이며, `groupBy`는 묶음 속성 ID입니다. `sortKey`와 `sortDirection`(`asc`·`desc`·`default`)은 업무 정보 컬럼 정렬입니다. 주간 날짜 키는 정렬 대상에서 제외합니다. 그룹 제목은 별도의 업무 레코드가 아닙니다. 새 보기의 주간 열 기본 너비는 40px입니다. 보기의 `knownProperties`는 보기가 마지막으로 본 속성 목록으로, 그 뒤 추가된 속성은 기본 표시 여부(`visible`)에 따라 열에 더합니다.
 
 사본은 보기의 12개월에 해당하는 두 연도 업무도 함께 검증·보관합니다. `tasks`, `users`, `view`, `settings`를 하나의 JSON으로 만든 뒤 gzip(level 1)으로 압축하여 `sheet_clones.data`에 BLOB으로 저장합니다. Base64 인코딩은 하지 않습니다. `users`에는 업무의 Member 셀(보관된 속성 포함) 또는 Member 필터에서 참조하는 사용자만 `{id, name}`으로 보관합니다. 아바타 이미지·글자·색상·계정 권한과 관계없는 팀원은 포함하지 않습니다. 업무 내용·셀 서식·보기·속성 정의는 유지합니다. 일반 저장과 XLSX 보고서 가져오기는 같은 저장 함수를 사용합니다. 외부 PostgreSQL도 [같은 참조 규칙](../shared/sheet-clones/sheet-clone-users.js)을 적용합니다. 기존 외부 사본의 미참조 이름은 조회·편집·내보내기에서 제외하며, 외부에서 표를 저장할 때 참조된 명단만 기록합니다. 사본 작성자와 업무 작성자 ID, 계정, 이력은 그대로 유지합니다. 조회와 JSON 반출은 gzip을 해제한 뒤 공통 서식 사전을 적용해 전송합니다.

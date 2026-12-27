@@ -132,8 +132,10 @@ export class SqliteTransferRepository {
         ? decodeSheetClone(sheetCloneRow.data)
         : readSheetClone(db, sheetCloneRow)
       : null;
+    // A personal window may show another year. The copy revision above
+    // still protects both scopes, and view columns are checked below.
     requireThat(
-      !sheetCloneRow || d.year === sheetCloneRow.year,
+      !sheetCloneRow || d.scope === "view" || d.year === sheetCloneRow.year,
       409,
       "사본의 표시 연도가 변경되었습니다. 다시 내보내세요.",
     );

@@ -531,7 +531,12 @@ export function ExportPanel({
   onClose,
 }: {
   teamId: string;
-  sheetClone?: { id: string; name: string; revision: string } | null;
+  sheetClone?: {
+    id: string;
+    name: string;
+    revision: string;
+    year: number;
+  } | null;
   year: number;
   startMonth: number;
   taskIds: string[];
@@ -634,7 +639,7 @@ export function ExportPanel({
                   teamId,
                   sheetCloneId: sheetClone?.id,
                   revision: sheetClone?.revision,
-                  year,
+                  year: scope === "all" && sheetClone ? sheetClone.year : year,
                   startMonth: scope === "all" ? 1 : startMonth,
                   format,
                   scope: scope === "worked" ? "view" : scope,
