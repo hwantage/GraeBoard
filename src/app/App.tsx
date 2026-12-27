@@ -4,6 +4,7 @@ import useSheetCellCommands from "../sheet/useSheetCellCommands";
 import useSheetUndo from "../sheet/useSheetUndo";
 import useSheetHistory from "../sheet/useSheetHistory";
 import useSheetLayout from "../sheet/useSheetLayout";
+import { restoreSheetClonePeriod } from "../sheet/sheet-clone-period";
 import useSheetOperations from "../sheet/useSheetOperations";
 import useTaskData from "../sheet/useTaskData";
 import { usePresenceStream } from "../sheet/useSheetPresence";
@@ -893,10 +894,18 @@ function Workspace({
     setError("");
     setJump(null);
     filters.enterCopy();
-    const next = normalizeView(r.view, r.settings || team.settings) as View;
-    sheetCloneRef.current = r;
-    setSheetClone(r);
-    sheetCloneDraft.begin(r);
+    beginSheetClone(r);
+  }
+  function beginSheetClone(copy: SheetClone) {
+    const next = restoreSheetClonePeriod(
+      user.id,
+      teamId,
+      copy.id,
+      normalizeView(copy.view, copy.settings || team.settings) as View,
+    );
+    sheetCloneRef.current = copy;
+    setSheetClone(copy);
+    sheetCloneDraft.begin(copy);
     viewRef.current = next;
     setView(next);
     setSelection(null);
@@ -997,16 +1006,7 @@ function Workspace({
     }
     const latest = await api<SheetClone>(`/sheet-clones/${current.id}`);
     if (sheetCloneRef.current?.id !== current.id) return;
-    sheetCloneRef.current = latest;
-    setSheetClone(latest);
-    sheetCloneDraft.begin(latest);
-    const next = normalizeView(
-      latest.view,
-      latest.settings || team.settings,
-    ) as View;
-    viewRef.current = next;
-    setView(next);
-    setSelection(null);
+    beginSheetClone(latest);
   }
   async function deleteSheetClones(ids: string[]) {
     await prepareCopySwitch();
@@ -1275,9 +1275,9 @@ function Workspace({
     const next = { ...viewRef.current, ...part };
     if ("propertyFilters" in part || "propertyFilterModes" in part)
       filters.change(next, viewRef.current, updateSelectedFilter);
+    if (sheetClone) sheetCloneDraft.changeView(viewRef.current, next, canAdd);
     viewRef.current = next;
     setView(next);
-    if (sheetClone && canAdd) sheetCloneDraft.changeView(next);
     if (
       !sheetClone &&
       Object.keys(part).some(
@@ -2839,11 +2839,7 @@ function Workspace({
                         const latest = await api<SheetClone>(
                           `/sheet-clones/${sheetClone.id}`,
                         );
-                        sheetCloneDraft.begin(latest);
-                        sheetCloneRef.current = latest;
-                        setSheetClone(latest);
-                        viewRef.current = latest.view;
-                        setView(latest.view);
+                        beginSheetClone(latest);
                       } catch (e) {
                         setError((e as Error).message);
                       }
@@ -3045,7 +3041,7 @@ function Workspace({
                 key={teamId}
                 teamId={teamId}
                 year={year}
-                view={view}
+                view={sheetClone?.view ?? view}
                 taskIds={allTasks.map((task) => task.id)}
                 active={sheetClone}
                 canEdit={canAdd}
@@ -3305,7 +3301,7 @@ function Workspace({
         <ImportPanel
           teamId={teamId}
           sheetClone={sheetClone}
-          year={viewYear}
+          year={sheetClone?.year ?? viewYear}
           onClose={() => setPanel("")}
           onDone={async () => {
             if (sheetClone) {
