@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { applySheetCloneOperation } from "../../shared/sheet-clones/sheet-clone-editing.js";
 import { rebaseSheetCloneCells } from "../../shared/sheet-clones/sheet-clone-sync.js";
 import { api, ApiError, send, serverNow } from "../platform/api";
+import {
+  rememberSheetClonePeriod,
+  splitSheetCloneView,
+} from "./sheet-clone-period";
 import type {
   Cell,
   CellChange,
@@ -42,7 +46,7 @@ type Draft = {
   operations: Operation[];
   history: Task[][];
   cursor: number;
-  view: View;
+  sharedView?: ReturnType<typeof splitSheetCloneView>["shared"];
   viewSequence: number;
   savedViewSequence: number;
 };
@@ -50,7 +54,7 @@ type Batch = {
   operationId: string;
   revision: string;
   operations: Operation[];
-  view: View;
+  view?: View;
 };
 
 // A save answers the whole copy, or the copy's summary with the rows it
@@ -106,7 +110,6 @@ export default function useSheetCloneDraft(teamId: string, actorId: string) {
       operations: [],
       history: [sheetClone.tasks],
       cursor: 0,
-      view: sheetClone.view,
       viewSequence: 0,
       savedViewSequence: 0,
     });
@@ -124,7 +127,7 @@ export default function useSheetCloneDraft(teamId: string, actorId: string) {
     const tasks = applySheetCloneOperation(current.tasks, operation, {
       teamId,
       actorId,
-      year: current.view.year,
+      year: current.sheetClone.year,
       settings: current.sheetClone.settings,
     }) as Task[];
     const history = [
@@ -243,11 +246,20 @@ export default function useSheetCloneDraft(teamId: string, actorId: string) {
       operations: [...current.operations, operation],
     });
   }
-  function changeView(view: View) {
+  function changeView(previous: View, next: View, canEdit: boolean) {
     const current = ref.current;
-    if (!current || JSON.stringify(current.view) === JSON.stringify(view))
+    if (!current) return;
+    const before = splitSheetCloneView(previous);
+    const { period, shared } = splitSheetCloneView(next);
+    if (JSON.stringify(period) !== JSON.stringify(before.period))
+      rememberSheetClonePeriod(actorId, teamId, current.sheetClone.id, period);
+    if (!canEdit || JSON.stringify(shared) === JSON.stringify(before.shared))
       return;
-    update({ ...current, view, viewSequence: current.viewSequence + 1 });
+    update({
+      ...current,
+      sharedView: shared,
+      viewSequence: current.viewSequence + 1,
+    });
   }
   function rename(name: string) {
     const current = ref.current;
@@ -313,7 +325,12 @@ export default function useSheetCloneDraft(teamId: string, actorId: string) {
               operationId: crypto.randomUUID(),
               revision: current.sheetClone.revision,
               operations: current.operations.slice(),
-              view: current.view,
+              // Cell-only saves need no view. Shared layout edits keep the
+              // latest server period, including after a concurrent edit.
+              view:
+                current.savedViewSequence === current.viewSequence
+                  ? undefined
+                  : { ...current.sheetClone.view, ...current.sharedView },
             },
             viewSequence: current.viewSequence,
           };

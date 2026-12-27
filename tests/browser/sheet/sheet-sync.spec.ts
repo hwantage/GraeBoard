@@ -94,6 +94,13 @@ for (const copy of [false, true]) {
             await route.continue();
           },
         );
+      const sharedView = copy
+        ? (await api(page, `/sheet-clones/${sheetClone.id}`)).view
+        : null;
+      if (copy) {
+        await page.locator('.period-month[data-month="12"]').click();
+        await peer.locator('.period-month[data-month="5"]').click();
+      }
       await edit(page, tasks[0].id, "내가 수정한 업무");
       if (copy) await expect.poll(() => held).toBeTruthy();
       await edit(peer, tasks[1].id, "상대가 수정한 업무");
@@ -108,6 +115,13 @@ for (const copy of [false, true]) {
         await expect(
           p.locator(`[data-cell="${tasks[1].id}:title"]`),
         ).toHaveText("상대가 수정한 업무", { timeout: 4000 });
+      }
+      if (copy) {
+        const selected = '.period-month[aria-pressed="true"]';
+        await expect(page.locator(selected)).toHaveText(["12월"]);
+        await expect(peer.locator(selected)).toHaveText(["5월"]);
+        const latest = await api(page, `/sheet-clones/${sheetClone.id}`);
+        expect(latest.view).toEqual(sharedView);
       }
       const documentPath = copy
         ? `/sheet-clones/${sheetClone.id}/tasks/${tasks[0].id}/documents/main`

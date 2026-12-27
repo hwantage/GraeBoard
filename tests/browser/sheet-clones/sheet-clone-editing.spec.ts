@@ -57,6 +57,7 @@ test("사본은 가져오기·내보내기·다중 삭제·이력 복구를 독�
     page.getByRole("button", { name: "내보내기", exact: true }),
   ).toBeEnabled();
   const original = await get(page, `/tasks?teamId=${teamId}&year=2026`);
+  await page.getByRole("button", { name: "다음 연도", exact: true }).click();
   const workbook = new ExcelJS.Workbook();
   workbook.addWorksheet("추가 자료").addRows([
     ["작업", "과거 메모"],
@@ -83,6 +84,8 @@ test("사본은 가져오기·내보내기·다중 삭제·이력 복구를 독�
   await expect(importer).toHaveCount(0);
   await expect(page.locator('[data-column="title"]')).toHaveCount(3);
   const copy = await get(page, `/sheet-clones/${sheetCloneId}`);
+  expect(copy.year).toBe(2026);
+  await expect(page.locator(".year-value")).toHaveText("2027");
   const imported = copy.tasks.find(
     (t: any) => t.cells.title.value === "사본으로 가져온 업무",
   );
@@ -96,6 +99,7 @@ test("사본은 가져오기·내보내기·다중 삭제·이력 복구를 독�
     page.waitForEvent("download"),
     exporter.getByRole("button", { name: "내보내기", exact: true }).click(),
   ]);
+  expect(download.suggestedFilename()).toBe("graeboard-2027.xlsx");
   const stream = await download.createReadStream();
   const chunks: Buffer[] = [];
   for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
@@ -104,6 +108,13 @@ test("사본은 가져오기·내보내기·다중 삭제·이력 복구를 독�
   expect(exported.worksheets[0].getColumn(1).values).toContain(
     "사본으로 가져온 업무",
   );
+  await page.getByRole("button", { name: "내보내기", exact: true }).click();
+  await exporter.getByLabel("내보낼 범위").selectOption("all");
+  const [full] = await Promise.all([
+    page.waitForEvent("download"),
+    exporter.getByRole("button", { name: "내보내기", exact: true }).click(),
+  ]);
+  expect(full.suggestedFilename()).toBe("graeboard-2026.xlsx");
   await page.locator(`[data-row-id="${taskIds[0]}"] .row-select`).click();
   await page
     .locator(`[data-row-id="${taskIds[1]}"] .row-select`)
@@ -126,6 +137,7 @@ test("사본은 가져오기·내보내기·다중 삭제·이력 복구를 독�
   ).toHaveCount(0);
   await history.getByRole("button", { name: "닫기", exact: true }).click();
   await expect(page.locator('[data-column="title"]')).toHaveCount(3);
+  await expect(page.locator(".year-value")).toHaveText("2027");
   expect((await get(page, `/tasks?teamId=${teamId}&year=2026`)).tasks).toEqual(
     original.tasks,
   );
@@ -469,7 +481,92 @@ test("사본 다중 삭제 알림은 즉시 복구하고 시트 전환·후속 �
   await expect(toast).toHaveCount(0);
 });
 
-test("사본의 달력·필터도 편집하며 원본 보기 설정은 보존한다", async ({
+test("사본의 연말 월·주차 선택은 계정과 사본별로 복원하고 셀 저장에도 섞지 않는다", async ({
+  page,
+}) => {
+  const viewer = {
+    username: `period-${randomUUID()}@example.com`,
+    password: "period-viewer-password",
+  };
+  await post(page, "/admin/users", {
+    ...viewer,
+    name: "기간 열람자",
+    memberships: [{ teamId, role: "viewer" }],
+  });
+  await post(page, "/sheet-clones", {
+    teamId,
+    year: 2026,
+    name: "다른 기간 사본",
+    referenceDate: "2026-12-27",
+    taskIds,
+    view: { ...defaultView(2026), fromMonth: 3, toMonth: 3 },
+  });
+  await page.reload();
+  await openSheetClone(page);
+  const path = `/sheet-clones/${sheetCloneId}`;
+  const before = await get(page, path);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "PATCH" && url.pathname === "/api" + path)
+      writes.push(request.postData()!);
+  });
+  const months = page.locator('.period-month[aria-pressed="true"]');
+  const weeks = page.locator('.period-week[aria-pressed="true"]');
+  await page.getByRole("button", { name: "다음 달로 이동" }).click();
+  for (const month of ["12월", "2027년 1월", "12월"]) {
+    await page
+      .getByRole("button", { name: month + " 전체", exact: true })
+      .click();
+    await expect(months).toHaveText([month]);
+    await saved(page);
+  }
+  const week = page.locator('.period-week[data-week="2026-12-21"]');
+  await week.click();
+  await week.press("Shift+ArrowRight");
+  await expect(weeks).toHaveCount(2);
+  // Switching tabs flushes any outstanding save without waiting for a timer.
+  await page.getByRole("tab", { name: "다른 기간 사본", exact: true }).click();
+  await expect(months).toHaveText(["3월"]);
+  expect(writes).toHaveLength(0);
+  expect((await get(page, path)).revision).toBe(before.revision);
+  await page.reload();
+  await openSheetClone(page);
+  await expect(weeks).toHaveCount(2);
+  await expect(weeks.first()).toHaveAttribute("data-week", "2026-12-21");
+  await expect(weeks.last()).toHaveAttribute("data-week", "2026-12-28");
+
+  await edit(page, taskIds[0], "title", "기간과 무관한 셀 수정");
+  await page.locator('.period-month[data-month="1"]').click();
+  await saved(page);
+  expect(writes).toHaveLength(1);
+  expect(unpack(JSON.parse(writes[0]))).not.toHaveProperty("view");
+  const edited = await get(page, path);
+  expect(edited.tasks[0].cells.title.value).toBe("기간과 무관한 셀 수정");
+  expect(edited.view).toEqual(before.view);
+
+  // Reuse the browser storage when the signed-in user changes.
+  await post(page, "/auth/login", viewer);
+  await page.reload();
+  const tab = page.getByRole("tab", { name: "편집 사본", exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(months).toHaveCount(12);
+  await page.locator('.period-month[data-month="5"]').click();
+  await page.reload();
+  await tab.click();
+  await expect(months).toHaveText(["5월"]);
+  await post(page, "/auth/login", {
+    username: "test@somansa.com",
+    password: "1234",
+  });
+  await page.reload();
+  await openSheetClone(page);
+  await expect(months).toHaveText(["2027년 1월"]);
+  expect(writes).toHaveLength(1);
+});
+
+test("사본의 달력은 개인별로 유지하고 필터만 사본에 저장하며 원본 보기를 보존한다", async ({
   page,
 }, info) => {
   const copyFilter = {
@@ -498,6 +595,7 @@ test("사본의 달력·필터도 편집하며 원본 보기 설정은 보존한
     )
     .toBeGreaterThan(0);
   const before = await get(page, `/views?teamId=${teamId}&year=2026`);
+  const copyBefore = await get(page, `/sheet-clones/${sheetCloneId}`);
   const november = page.locator('.period-month[data-month="11"]');
   await november.click();
   await november.press("Shift+ArrowRight");
@@ -509,19 +607,17 @@ test("사본의 달력·필터도 편집하며 원본 보기 설정은 보존한
     "12월",
   ]);
   await saved(page);
-  expect((await get(page, `/sheet-clones/${sheetCloneId}`)).view).toMatchObject(
-    {
-      startMonth: 2,
-      fromMonth: 10,
-      toMonth: 11,
-    },
+  expect((await get(page, `/sheet-clones/${sheetCloneId}`)).view).toEqual(
+    copyBefore.view,
   );
   await page.getByRole("button", { name: "다음 연도", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "2027년 전체 선택", exact: true }),
   ).toBeVisible();
   await saved(page);
-  expect((await get(page, `/sheet-clones/${sheetCloneId}`)).year).toBe(2027);
+  expect((await get(page, `/sheet-clones/${sheetCloneId}`)).revision).toBe(
+    copyBefore.revision,
+  );
   await page.getByRole("button", { name: "저장된 필터", exact: true }).click();
   await page
     .locator(".saved-views")
@@ -540,9 +636,9 @@ test("사본의 달력·필터도 편집하며 원본 보기 설정은 보존한
   ).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "저장된 필터 닫기" }).click();
   await saved(page);
-  expect(
-    (await get(page, `/sheet-clones/${sheetCloneId}`)).view.propertyFilters,
-  ).toEqual(copyFilter.propertyFilters);
+  const filtered = await get(page, `/sheet-clones/${sheetCloneId}`);
+  expect(filtered.year).toBe(2026);
+  expect(filtered.view).toEqual({ ...copyBefore.view, ...copyFilter });
   await page.screenshot({ path: info.outputPath("copy-filter-banner.png") });
 
   await banner
@@ -579,6 +675,9 @@ test("사본의 달력·필터도 편집하며 원본 보기 설정은 보존한
   await expect(titles).toHaveText(["보고 전 첫 업무", "보고 전 둘째 업무"]);
   expect(await get(page, `/views?teamId=${teamId}&year=2026`)).toEqual(before);
   expect(await get(page, `/filters?teamId=${teamId}`)).toEqual(originalFilters);
+  await openSheetClone(page);
+  await expect(page.locator(".year-value")).toHaveText("2027");
+  await expect(titles).toHaveText(["보고 전 첫 업무"]);
 });
 
 test("사본 업무 상세도 스크롤로 가려진 제목을 헤더에 보이고 고친 제목을 따른다", async ({

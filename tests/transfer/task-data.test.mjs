@@ -266,6 +266,18 @@ for (const storage of ["sqlite", "postgres"]) {
       ).json(),
       [{ 작업: "initial" }],
     );
+    const personalWindow = {
+      ...copyRequest,
+      year: 2027,
+      scope: "view",
+      taskIds: [f.taskId],
+      keys: ["title", "2027-01-04"],
+    };
+    assert.deepEqual(await (await send("/export", personalWindow)).json(), [
+      { 작업: "initial" },
+    ]);
+    await send("/export", { ...personalWindow, revision: "stale" }, 409);
+    await send("/export", { ...personalWindow, keys: ["2028-04-03"] }, 400);
     await send("/export", { ...copyRequest, revision: "stale" }, 409);
     await send(
       "/export",
