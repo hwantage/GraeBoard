@@ -2343,6 +2343,48 @@ test("연간 메모는 이미지·백업을 보존하고 제목·본문 크기·
   for (let n = 1; n < 50; n++)
     assert.equal((await f.req(base, "POST", { id: randomUUID() })).status, 201);
   assert.equal((await f.req(base, "POST", { id: randomUUID() })).status, 400);
+  const teamList = `/teams/${f.teamId}/memos`;
+  const another = `/teams/${f.teamId}/years/2027/memos`;
+  assert.equal(
+    (await f.req(another, "POST", { id, title: "새해" })).status,
+    201,
+  );
+  const combined = await f.req(teamList, "GET", undefined, "viewer");
+  assert.equal(combined.data.documents.length, 51);
+  const ids = combined.data.documents.map((doc) => doc.id);
+  assert.deepEqual(ids.slice(0, 2), [`2026:${id}`, `2027:${id}`]);
+  const order = { expectedIds: ids, ids: [...ids].reverse() };
+  assert.equal(
+    (await f.req(teamList, "GET", undefined, "outsider")).status,
+    403,
+  );
+  assert.equal(
+    (await f.req(`${teamList}/reorder`, "POST", order, "viewer")).status,
+    403,
+  );
+  assert.equal(
+    (await f.req(`${teamList}/reorder`, "POST", order, "member")).status,
+    200,
+  );
+  const clone = await f.sheetClone("연도별 중복 ID");
+  const copy = `/sheet-clones/${clone}/memos`;
+  const copied = (await f.req(copy)).data.documents;
+  const copiedIds = copied.map((doc) => doc.id);
+  assert.equal(new Set(copiedIds).size, 51);
+  assert.equal(copied.at(-2).title, "새해");
+  assert.equal(
+    (await f.req(`${copy}/${copiedIds.at(-1)}`)).data.markdown,
+    markdown,
+  );
+  assert.equal(
+    (
+      await f.req(`${copy}/reorder`, "POST", {
+        expectedIds: copiedIds,
+        ids: [...copiedIds].reverse(),
+      })
+    ).status,
+    200,
+  );
   assert.equal(
     (await f.req(`/teams/${f.teamId}/years/1999/memos`)).status,
     400,
@@ -2455,8 +2497,10 @@ test("사본 메모는 제목·순서·빈 문서도 복사하고 본문 버전�
     operationId: randomUUID(),
   });
   await f.req(`${base}/reorder`, "POST", { ids: [b, a], expectedIds: [a, b] });
+  const later = randomUUID();
   await f.req(`/teams/${f.teamId}/years/2027/memos`, "POST", {
-    id: randomUUID(),
+    id: later,
+    title: "다른 연도 메모",
   });
   const versions = () =>
     f.db.prepare("SELECT COUNT(*) AS n FROM document_versions").get().n;
@@ -2477,6 +2521,7 @@ test("사본 메모는 제목·순서·빈 문서도 복사하고 본문 버전�
     (await f.req(copy)).data.documents.map((doc) => [doc.id, doc.title]),
     [
       [b, "빈 메모"],
+      [later, "다른 연도 메모"],
       [a, "연간 회의록"],
     ],
   );
@@ -2531,7 +2576,10 @@ test("사본 메모는 제목·순서·빈 문서도 복사하고 본문 버전�
     ).status,
     200,
   );
-  await f.req(`${copy}/reorder`, "POST", { ids: [a, b], expectedIds: [b, a] });
+  await f.req(`${copy}/reorder`, "POST", {
+    ids: [a, b, later],
+    expectedIds: [b, later, a],
+  });
   const beforeClone = versions();
   const clone = await f.req("/sheet-clones", "POST", {
     ...payload,
@@ -2547,6 +2595,7 @@ test("사본 메모는 제목·순서·빈 문서도 복사하고 본문 버전�
     [
       [a, "사본 회의록"],
       [b, "빈 메모"],
+      [later, "다른 연도 메모"],
     ],
   );
   assert.equal((await f.req(`${cloned}/${a}`)).data.markdown, edit.markdown);
@@ -2700,17 +2749,19 @@ test("사본 메모의 편집·재정렬 권한과 충돌은 표 편집과 분�
   );
   await f.req(`${base}/${a}`, "DELETE", { expectedRevision: 1 });
   assert.equal((await f.req(`${original}/${a}`)).status, 200);
-  const empty = await f.req("/sheet-clones", "POST", {
+  const otherYear = await f.req("/sheet-clones", "POST", {
     teamId: f.teamId,
     year: 2027,
-    name: "빈 메모 사본",
+    name: "다음 연도 사본",
     referenceDate: "2026-10-18",
     view: defaultView(2027),
     taskIds: [],
   });
   assert.deepEqual(
-    (await f.req(`/sheet-clones/${empty.data.id}/memos`)).data.documents,
-    [],
+    (
+      await f.req(`/sheet-clones/${otherYear.data.id}/memos`)
+    ).data.documents.map((doc) => doc.id),
+    [a, b],
   );
 });
 

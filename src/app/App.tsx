@@ -2930,7 +2930,7 @@ function Workspace({
                   addTaskLabel={addTaskLabel}
                   footer={
                     <AnnualMemoPanel
-                      key={`${user.id}:${teamId}:${sheetClone?.id || year}`}
+                      key={`${user.id}:${teamId}:${sheetClone?.id || "original"}`}
                       ref={annualMemoRef}
                       teamId={teamId}
                       year={year}

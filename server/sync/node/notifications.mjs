@@ -48,9 +48,7 @@ export function createSyncNotifier({
           );
         }
         if (kind === "annual")
-          documentEvents.invalidate(
-            `list:/api/teams/${teamId}/years/${a}/memos`,
-          );
+          documentEvents.invalidate(`list:/api/teams/${teamId}/memos`);
         if (kind === "sheetCloneMemo") {
           documentEvents.invalidate("sheet-clone:" + a);
           documentEvents.invalidate(`list:/api/sheet-clones/${a}/memos`);

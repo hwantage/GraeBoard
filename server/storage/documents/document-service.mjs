@@ -1,5 +1,6 @@
 import { withDocumentImageReferences } from "../../../shared/documents/document-image-references.js";
 import { z } from "zod";
+import { teamMemoOwner } from "../../../shared/documents/document-routes.js";
 import { createHash } from "node:crypto";
 import {
   DOCUMENT_IMAGE_PATTERN,
@@ -43,17 +44,33 @@ const saveSchema = z
 const removeSchema = z
   .object({ expectedRevision: documentRevisionSchema })
   .strict();
-const idsSchema = z
-  .array(documentIdSchema)
-  .min(1)
-  .max(MAX_TASK_DOCUMENTS)
-  .refine(
-    (ids) => new Set(ids).size === ids.length,
-    "같은 문서를 중복 지정할 수 없습니다.",
-  );
-const reorderSchema = z
-  .object({ ids: idsSchema, expectedIds: idsSchema })
-  .strict();
+const idsSchema = (schema, max) =>
+  z
+    .array(schema)
+    .min(1)
+    .max(max)
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      "같은 문서를 중복 지정할 수 없습니다.",
+    );
+const reorderSchema = (ids) => z.object({ ids, expectedIds: ids }).strict();
+const documentOrder = reorderSchema(
+  idsSchema(documentIdSchema, MAX_TASK_DOCUMENTS),
+);
+// Existing teams can already have 50 documents in each year from 2000 to 2100.
+const maxCombinedMemos = 101 * MAX_TASK_DOCUMENTS;
+const cloneMemoOrder = reorderSchema(idsSchema(uuid, maxCombinedMemos));
+const memoOrder = reorderSchema(
+  idsSchema(
+    z.string().refine((key) => {
+      const { year, documentId } = teamMemoOwner(key);
+      return (
+        yearSchema.safeParse(year).success && uuid.safeParse(documentId).success
+      );
+    }),
+    maxCombinedMemos,
+  ),
+);
 const MEMO_KINDS = ["annual", "sheetCloneMemo"];
 const scopeSchema = z.discriminatedUnion("kind", [
   z
@@ -75,10 +92,15 @@ const scopeSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("annual"),
       teamId: uuid,
-      year: yearSchema,
+      year: yearSchema.optional(),
+      allYears: z.literal(true).optional(),
       documentId: uuid.optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      (scope) =>
+        scope.year !== undefined || (scope.allYears && !scope.documentId),
+    ),
   z
     .object({
       kind: z.literal("sheetCloneMemo"),
@@ -148,6 +170,11 @@ export class DocumentBusinessService {
     return this.repository.read(this.user, this.document(scope), options);
   }
   create(scope, body) {
+    if (scope.allYears) {
+      const { year, documentId } = teamMemoOwner(z.string().parse(body?.id));
+      scope = { ...scope, year };
+      body = { ...body, id: documentId };
+    }
     return this.write(
       "create",
       scopeSchema.parse(scope),
@@ -180,7 +207,12 @@ export class DocumentBusinessService {
       400,
       "문서 순서를 변경할 수 없는 범위입니다.",
     );
-    return this.write("reorder", target, reorderSchema.parse(body));
+    const schema = target.allYears
+      ? memoOrder
+      : target.kind === "sheetCloneMemo"
+        ? cloneMemoOrder
+        : documentOrder;
+    return this.write("reorder", target, schema.parse(body));
   }
   write(method, scope, body) {
     return withDocumentImageReferences(() => {
@@ -290,8 +322,7 @@ export function documentCollectionKey(scope) {
   if (scope.kind === "task") return `list:/api/tasks/${scope.taskId}/documents`;
   if (scope.kind === "sheetClone")
     return `list:/api/sheet-clones/${scope.sheetCloneId}/tasks/${scope.taskId}/documents`;
-  if (scope.kind === "annual")
-    return `list:/api/teams/${scope.teamId}/years/${scope.year}/memos`;
+  if (scope.kind === "annual") return `list:/api/teams/${scope.teamId}/memos`;
   if (scope.kind === "sheetCloneMemo")
     return `list:/api/sheet-clones/${scope.sheetCloneId}/memos`;
   return null;

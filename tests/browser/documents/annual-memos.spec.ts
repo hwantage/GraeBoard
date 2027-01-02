@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startBoardYear } from "../support/annual-period";
 import { unpack } from "../../../shared/formatting/compact.js";
 
 const headers = { "X-Requested-With": "WeeklyPlan" };
@@ -28,11 +29,12 @@ test("메모 아코디언은 저장 실패 시 열린 상태를 보존하고 로
     headers,
     data: { id, title: "저장할 메모" },
   });
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   const memos = page.getByRole("region", { name: "연간 업무 메모 목록" });
   const toggle = memos.locator(".toggle-memos");
-  const key = `weekly-plan:memo-open:${boot.user.id}:${team.id}:2026`;
+  const key = `weekly-plan:memo-open:${boot.user.id}:${team.id}:original`;
   await toggle.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   const contentId = await toggle.getAttribute("aria-controls");
@@ -138,9 +140,10 @@ test("연간 메모는 필요할 때 열고 저장 후 닫으며 800px 문서를
   ).task;
   const memoRequests: string[] = [];
   page.on("request", (request) => {
-    if (/\/years\/\d+\/memos(?:\/|$)/.test(new URL(request.url()).pathname))
+    if (/\/memos(?:\/|$)/.test(new URL(request.url()).pathname))
       memoRequests.push(request.url());
   });
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   const memos = page.locator(".annual-memos");
@@ -316,13 +319,26 @@ test("연간 메모는 필요할 때 열고 저장 후 닫으며 800px 문서를
   await expect(rich("연간 회의록")).toContainText("전환 직전 저장");
   await expect(rich("메모 2")).toContainText("두 번째 메모");
   await page.getByRole("button", { name: "다음 연도", exact: true }).click();
-  await expect(memos.getByRole("tab")).toHaveCount(0);
+  await expect(page.locator(".year-control .year-value")).toHaveText("2027");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(memos.getByRole("tab")).toHaveCount(3);
+  await expect(rich("연간 회의록")).toContainText("전환 직전 저장");
+  await card("연간 회의록")
+    .getByRole("button", { name: "Markdown 원문", exact: true })
+    .click();
+  await source("연간 회의록").fill("# 다음 연도에서 수정");
+  await plus.click();
+  await expect(tab("메모 1")).toBeVisible();
+  await tab("메모 1").press("Alt+ArrowLeft");
+  await expect(memos.getByRole("tab").nth(2)).toHaveText("메모 1");
   await page.getByRole("button", { name: "이전 연도", exact: true }).click();
+  await expect(page.locator(".year-control .year-value")).toHaveText("2026");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(tab("연간 회의록")).toBeVisible();
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(rich("연간 회의록")).toContainText("전환 직전 저장");
+  await expect(rich("연간 회의록")).toContainText("다음 연도에서 수정");
+  await expect(memos.getByRole("tab").nth(2)).toHaveText("메모 1");
   await card("연간 회의록")
     .getByRole("button", { name: "Markdown 원문", exact: true })
     .click();
@@ -350,7 +366,7 @@ test("연간 메모는 필요할 때 열고 저장 후 닫으며 800px 문서를
   ).toBeGreaterThan(0);
   const bodyBox = (await documentBody.boundingBox())!;
   expect(heading.y + heading.height).toBeLessThan(bodyBox.y);
-  for (const name of ["메모 3", "메모 2", "연간 회의록"]) {
+  for (const name of ["메모 3", "메모 2", "메모 1", "연간 회의록"]) {
     await tab(name).click();
     await memos
       .getByRole("tablist")
@@ -393,6 +409,7 @@ test("메모 탭 드래그·취소·키보드 이동은 문서 배치와 저장�
   const ids = [randomUUID(), randomUUID(), randomUUID()];
   for (const id of ids)
     await page.request.post(base, { headers, data: { id } });
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   const memos = page.getByRole("region", { name: "연간 업무 메모 목록" });
@@ -448,7 +465,7 @@ test("메모 탭 드래그·취소·키보드 이동은 문서 배치와 저장�
   await tab("메모 3").press("Alt+ArrowRight");
   await expect(tabs).toHaveText(["메모 1", "메모 3", "메모 2"]);
   await expect(titles).toHaveText(["메모 1", "메모 3", "메모 2"]);
-  await page.route(`**/teams/${team.id}/years/2026/memos/reorder`, (route) =>
+  await page.route(`**/teams/${team.id}/memos/reorder`, (route) =>
     route.fulfill({
       status: 500,
       contentType: "application/json",
@@ -458,7 +475,7 @@ test("메모 탭 드래그·취소·키보드 이동은 문서 배치와 저장�
   await tab("메모 3").press("Alt+ArrowLeft");
   await expect(memos.getByRole("alert")).toContainText("순서 저장 실패");
   await expect(tabs).toHaveText(["메모 1", "메모 3", "메모 2"]);
-  await page.unroute(`**/teams/${team.id}/years/2026/memos/reorder`);
+  await page.unroute(`**/teams/${team.id}/memos/reorder`);
   await tab("메모 3").press("Alt+ArrowLeft");
   await expect(tabs).toHaveText(["메모 3", "메모 1", "메모 2"]);
   await page.reload();
@@ -546,6 +563,7 @@ test("접힌 메모도 사본에 포함하고 사본 재복사 직전 입력을 
     headers,
     data: { ids: [b, a], expectedIds: [a, b] },
   });
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   await expect(page.locator(`[data-cell="${task.id}:title"]`)).toBeVisible();
@@ -666,6 +684,7 @@ test("꼬리 메모는 항목별 메뉴·선택 표시·독립 폭 저장과 표
       data: { id: randomUUID(), title },
     });
   }
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   const memos = page.locator(".annual-memos");
@@ -908,6 +927,7 @@ test("꼬리 메모는 행 수와 관계없이 표 영역 아래에 고정되고
       ),
     );
   await create(3, 0);
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   const memos = page.getByRole("region", { name: "연간 업무 메모 목록" });
@@ -1050,8 +1070,9 @@ test("펼친 꼬리 메모는 표 아래 패널로 고정되고 위쪽 가장자
       operationId: randomUUID(),
     },
   });
-  const key = `weekly-plan:memo-height:${boot.user.id}:${team.id}:2026`;
+  const key = `weekly-plan:memo-height:${boot.user.id}:${team.id}:original`;
   const stored = () => page.evaluate((key) => localStorage.getItem(key), key);
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   await expect
@@ -1218,6 +1239,7 @@ test("가로로 넘치는 표의 일반 스크롤 막대는 행과 꼬리 메모
       }),
     ),
   );
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   await expect
@@ -1296,6 +1318,7 @@ test("꼬리 메모 전체 화면은 고정 제목 아래 탭으로 이동하고
       },
     });
   }
+  await startBoardYear(page, boot.user.id, 2026);
   await page.goto("/");
   await page.getByLabel("팀 선택").selectOption(team.id);
   const memos = page.locator(".annual-memos.memo-panel");

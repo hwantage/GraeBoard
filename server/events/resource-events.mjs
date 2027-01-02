@@ -105,9 +105,14 @@ export function installResourceEvents(
     // The collection stream covers page add/rename/reorder/delete independently
     // of the document body stream and its revision type.
     const collection = path.match(
-      /^(\/api\/(?:tasks\/[^/]+\/documents|sheet-clones\/[^/]+\/tasks\/[^/]+\/documents|sheet-clones\/[^/]+\/memos|teams\/[^/]+\/years\/[^/]+\/memos))(?:\/.*)?$/,
+      /^(\/api\/(?:tasks\/[^/]+\/documents|sheet-clones\/[^/]+\/tasks\/[^/]+\/documents|sheet-clones\/[^/]+\/memos|teams\/[^/]+\/memos))(?:\/.*)?$/,
     )?.[1];
     if (collection && req.method !== "PUT") keys.add(`list:${collection}`);
+    const annual = path.match(
+      /^\/api\/teams\/([^/]+)\/years\/[^/]+\/memos(?:\/|$)/,
+    );
+    if (annual && req.method !== "PUT")
+      keys.add(`list:/api/teams/${annual[1]}/memos`);
     // Body streams already deliver ordinary typing. Only presence changes need
     // to invalidate a large task sheet's document indicator.
     const taskDocument = path.match(

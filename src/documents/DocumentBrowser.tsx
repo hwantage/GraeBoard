@@ -583,7 +583,7 @@ export default function DocumentBrowser({
       let state: MemoState;
       try {
         const { documents } = await api<{ documents: BrowserDocument[] }>(
-          `${annualMemoPath({ teamId, year, sheetCloneId: sheetCloneOf(id) })}?preview=1`,
+          `${annualMemoPath({ teamId, sheetCloneId: sheetCloneOf(id) })}?preview=1`,
           { signal: controller.signal },
         );
         state = { memos: documents };
@@ -610,9 +610,9 @@ export default function DocumentBrowser({
       setScope("live");
       setGroupsClosed(new Set());
       setTasksOpen(new Set());
-      setMemosOpen(new Set());
+      setMemosOpen((old) => new Set(old.has("live") ? ["live"] : []));
       setExpanded(new Set(["live"]));
-      resetSelection();
+      if (!selected?.memo || selected.source !== "live") resetSelection();
     });
   }
   async function selectDocument(

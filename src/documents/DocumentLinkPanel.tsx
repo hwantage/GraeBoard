@@ -8,6 +8,8 @@ import CalendarTagManager from "../calendar/CalendarTags";
 import DocumentEditor, { type DocumentHandle } from "./DocumentEditor";
 import type { DocumentPanelHandle } from "./DocumentPanel";
 import AnnualMemoPanel from "./AnnualMemoPanel";
+import { memoLink } from "./AnnualMemoDocumentPanel";
+import { teamMemoId } from "../../shared/documents/document-routes.js";
 import { canContribute, canManageTeam } from "../../shared/domain.js";
 import { documentLinkPath } from "../../shared/documents/document-links.js";
 import {
@@ -290,34 +292,36 @@ function MemoLinkPanel({
   onClose: () => void;
 }) {
   const panel = useRef<DocumentPanelHandle>(null);
-  const [selected, setSelected] = useState(target.id);
+  const sheetCloneId =
+    target.kind === "sheet-clone-memo" ? target.sheetCloneId : undefined;
+  const initialId =
+    target.kind === "memo" ? teamMemoId(target.year, target.id) : target.id;
+  const [selected, setSelected] = useState(initialId);
   const close = async () => {
     if (panel.current && !(await panel.current.flush())) return false;
     onClose();
     return true;
   };
-  useOpenDocumentLink({ ...target, id: selected }, close, {
+  useOpenDocumentLink(memoLink({ teamId, sheetCloneId }, selected), close, {
     accepts: (next) =>
       target.kind === "memo"
-        ? next.kind === "memo" &&
-          next.teamId === target.teamId &&
-          next.year === target.year
+        ? next.kind === "memo" && next.teamId === target.teamId
         : next.kind === "sheet-clone-memo" &&
           next.sheetCloneId === target.sheetCloneId,
     select: (next) =>
-      panel.current?.selectDocument(next.id) ?? Promise.resolve(false),
+      panel.current?.selectDocument(
+        next.kind === "memo" ? teamMemoId(next.year, next.id) : next.id,
+      ) ?? Promise.resolve(false),
   });
   return (
     <AnnualMemoPanel
       ref={panel}
       teamId={teamId}
       year={target.kind === "memo" ? target.year : 0}
-      sheetCloneId={
-        target.kind === "sheet-clone-memo" ? target.sheetCloneId : undefined
-      }
+      sheetCloneId={sheetCloneId}
       userId={user.id}
       readOnly={readOnly}
-      initialDocumentId={target.id}
+      initialDocumentId={initialId}
       onDocumentSelected={setSelected}
       browserTitleFallback={title}
       onClose={onClose}

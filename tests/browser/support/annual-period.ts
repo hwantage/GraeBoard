@@ -1,5 +1,16 @@
 import { expect, type Page } from "@playwright/test";
 
+// Start on the year of the fixture, then let navigation persist normally.
+export async function startBoardYear(page: Page, userId: string, year: number) {
+  await page.addInitScript(
+    ({ key, year }) => {
+      if (!localStorage.getItem(key))
+        localStorage.setItem(key, JSON.stringify({ year }));
+    },
+    { key: `weekly-board:${userId}`, year },
+  );
+}
+
 // Exercise the actual shared PeriodPicker keyboard/selection path.
 export async function selectMonths(
   page: Page,

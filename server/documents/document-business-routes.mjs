@@ -21,6 +21,7 @@ export function installDocumentBusinessRoutes(
     "/api/tasks/:id/documents",
     "/api/sheet-clones/:id/tasks/:taskId/documents",
     "/api/teams/:teamId/years/:year/memos",
+    "/api/teams/:teamId/memos",
     "/api/sheet-clones/:sheetCloneId/memos",
   ];
   const target = (req) => documentRouteScope(req.path.slice(4));

@@ -64,6 +64,9 @@ export type DocumentPanelProps = Pick<
   "readOnly" | "emptyUntilSaved" | "onCloseWithDraft" | "onLoadingChange"
 > & {
   path: string;
+  // A combined list can point to documents at their original locations.
+  bodyPath?: (id: string) => string;
+  createDocumentId?: () => string;
   draftKey: (documentId: string) => string;
   onSaved: (result: DocumentResult) => void;
   onListChanged: (result: DocumentListResult) => void;
@@ -141,6 +144,7 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
     latest.current = props;
     const id = useId();
     const path = props.path;
+    const bodyPath = props.bodyPath ?? ((id: string) => `${path}/${id}`);
     const readOnly = props.readOnly || !!props.emptyUntilSaved;
     const label = props.label || "업무 문서";
     const memoList = !!props.inline || !!props.memoTabs;
@@ -446,7 +450,7 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
         (entries) => {
           const visible = entries
             .filter((entry) => entry.isIntersecting)
-            .map((entry) => (entry.target as HTMLElement).dataset.documentId!);
+            .map((entry) => (entry.target as HTMLElement).dataset.documentKey!);
           if (visible.length)
             setVisited((previous) => {
               const next = [...new Set([...previous, ...visible])];
@@ -456,7 +460,7 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
         { root: rail, rootMargin: "0px 120px" },
       );
       rail
-        .querySelectorAll("[data-document-id]")
+        .querySelectorAll("[data-document-key]")
         .forEach((page) => observer.observe(page));
       return () => observer.disconnect();
     }, [props.inline, documents.length]);
@@ -545,7 +549,8 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
       try {
         const handle = handles.current.get(selected);
         if (handle && !(await handle.flush())) return;
-        const documentId = (createId.current ||= crypto.randomUUID());
+        const documentId = (createId.current ||=
+          props.createDocumentId?.() ?? crypto.randomUUID());
         const result = await send<ListResult>(path, { id: documentId });
         changed(result);
         setOpened(true);
@@ -668,7 +673,7 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
       try {
         const handle = handles.current.get(selected);
         if (handle && !(await handle.flush())) return;
-        const latestDocument = await api<DocumentInfo>(`${path}/${selected}`);
+        const latestDocument = await api<DocumentInfo>(bodyPath(selected));
         const result = await send<ListResult>(
           `${path}/${selected}`,
           { expectedRevision: latestDocument.revision },
@@ -1105,7 +1110,7 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
                     {loading[doc.id] !== false && <DocumentLoading />}
                     {visited.includes(doc.id) && (
                       <DocumentEditor
-                        path={`${path}/${doc.id}`}
+                        path={bodyPath(doc.id)}
                         draftKey={props.draftKey(doc.id)}
                         label={label}
                         title={doc.title}
@@ -1136,7 +1141,7 @@ export default forwardRef<DocumentPanelHandle, DocumentPanelProps>(
                         emptyUntilSaved={props.emptyUntilSaved}
                         saveDocument={async (input) => {
                           const result = await send<DocumentResult>(
-                            `${path}/${doc.id}`,
+                            bodyPath(doc.id),
                             input,
                             "PUT",
                           );
@@ -1271,7 +1276,8 @@ function DocumentPage({
       role="tabpanel"
       aria-labelledby={tabId}
       hidden={!inline && !selected}
-      data-document-id={documentId}
+      data-document-id={link?.kind === "memo" ? link.id : documentId}
+      data-document-key={documentId}
       data-selected={selected || undefined}
       data-loading={loading || undefined}
       onFocusCapture={inline ? onSelect : undefined}
