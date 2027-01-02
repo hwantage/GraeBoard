@@ -444,6 +444,35 @@ test(
         ).body.documents.map((doc) => [doc.id, doc.preview, doc.markdown]),
         [[memoId, "", undefined]],
       );
+      const memoList = `/teams/${teamId}/memos`;
+      const otherMemo = `2027:${randomUUID()}`,
+        firstMemo = `2026:${memoId}`;
+      const combined = await request(memoList, { id: otherMemo });
+      assert.deepEqual(
+        combined.body.documents.map((doc) => doc.id),
+        [firstMemo, otherMemo],
+      );
+      const moved = await request(`${memoList}/reorder`, {
+        expectedIds: [firstMemo, otherMemo],
+        ids: [otherMemo, firstMemo],
+      });
+      assert.deepEqual(
+        moved.body.documents.map((doc) => doc.id),
+        [otherMemo, firstMemo],
+      );
+      assert.equal(
+        (
+          await request(
+            `${memoList}/${otherMemo}`,
+            {
+              title: "Next year",
+              expectedTitle: "메모 2",
+            },
+            "PATCH",
+          )
+        ).status,
+        200,
+      );
       const tagId = randomUUID();
       assert.equal(
         (
@@ -515,6 +544,12 @@ test(
           })
         ).status,
         200,
+      );
+      assert.deepEqual(
+        (
+          await request(`/sheet-clones/${sheetCloneId}/memos`)
+        ).body.documents.map((doc) => doc.title),
+        ["Next year", "메모 1"],
       );
       const sheetCloneOperation = (await adapter.readPending(teamId))
         .flatMap((op) => op.changes)
@@ -735,7 +770,7 @@ test(
             streams: [
               {
                 id: 3,
-                path: `/api/cells/events?teamId=${teamId}`,
+                path: `/api/cells/events?teamId=${teamId}&year=2026`,
                 lastEventId: latestTasks.cellEventId,
               },
               {

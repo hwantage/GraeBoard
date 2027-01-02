@@ -38,6 +38,10 @@ import {
 } from "../sheet-clones/postgres-sheet-clones.mjs";
 import { imageReferences } from "../../documents/images.mjs";
 import {
+  byDocumentPosition,
+  teamMemoRows,
+} from "../documents/postgres-documents.mjs";
+import {
   transferDownload as download,
   extendImportProperties,
   prepareImportCells,
@@ -148,13 +152,17 @@ export class PostgresTransferRepository {
             markdown: d.payload.markdown,
           })),
       }));
-      const memos = docs
-        .filter((d) =>
-          sheetClone
-            ? d.key[0] === "sheetCloneMemo" && d.key[1] === body.sheetCloneId
-            : d.key[0] === "annual" && d.key[1] === String(year),
-        )
-        .map((d) => ({ id: d.key.at(-1), ...d.payload }));
+      const memos = (
+        sheetClone
+          ? docs
+              .filter(
+                (d) =>
+                  d.key[0] === "sheetCloneMemo" &&
+                  d.key[1] === body.sheetCloneId,
+              )
+              .sort(byDocumentPosition)
+          : await teamMemoRows(s)
+      ).map((d) => ({ id: d.key.at(-1), ...d.payload }));
       const view = await s.get("view", [ctx.user.id, String(year)]),
         sheetClones = [];
       if (

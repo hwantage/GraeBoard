@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   DEFAULT_DOCUMENT_ID,
   DEFAULT_DOCUMENT_TITLE,
+  copyMemoId,
 } from "../../../shared/documents/task-documents.js";
 import { applySheetCloneOperation } from "../../../shared/sheet-clones/sheet-clone-editing.js";
 import {
@@ -39,6 +40,7 @@ import {
 } from "../../sheet/task-view.mjs";
 import {
   byDocumentPosition,
+  teamMemoRows,
   documentListsUnder,
 } from "../documents/postgres-documents.mjs";
 import { controlTransaction } from "../data.mjs";
@@ -425,14 +427,20 @@ async function execute(ctx, command, body, sheetCloneId, options) {
               { ...doc.payload, position },
             );
         }
-        for (const memo of await s.listChildren(
-          "document",
-          source ? ["sheetCloneMemo", body.sourceId] : ["annual", String(year)],
-        ))
+        const memos = source
+          ? (
+              await s.listChildren("document", [
+                "sheetCloneMemo",
+                body.sourceId,
+              ])
+            ).sort(byDocumentPosition)
+          : await teamMemoRows(s);
+        const memoIds = new Set();
+        for (const [position, memo] of memos.entries())
           await s.put(
             "document",
-            ["sheetCloneMemo", id, memo.key.at(-1)],
-            memo.payload,
+            ["sheetCloneMemo", id, copyMemoId(memoIds, memo.key.at(-1))],
+            { ...memo.payload, position },
           );
         await s.put("sheetClone", [id], {
           year: source?.payload.year || year,

@@ -1,5 +1,6 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startBoardYear } from "../support/annual-period";
 import { readFileSync } from "node:fs";
 import { unpack } from "../../../shared/formatting/compact.js";
 import { defaultView, todayKey } from "../../../shared/domain.js";
@@ -200,6 +201,7 @@ test.beforeEach(async ({ page }) => {
     password: "1234",
   });
   userId = (await request(page, "/bootstrap")).user.id;
+  await startBoardYear(page, userId, 2026);
   teamId = (
     await request(page, "/admin/teams", "POST", {
       name: `링크 ${randomUUID().slice(0, 8)}`,
@@ -1735,8 +1737,14 @@ for (const copy of [false, true]) {
     );
     await selectSecond();
     await currentLinks().nth(1).click();
-    await expect(panels).toHaveCount(2);
-    await panels.last().locator(".document-link").click();
+    await expect(panels).toHaveCount(copy ? 2 : 1);
+    await expect(
+      panels.last().getByRole("tab", { name: "지난 메모" }),
+    ).toHaveAttribute("aria-selected", "true");
+    await panels
+      .last()
+      .locator(".document-page[data-selected] .document-link")
+      .click();
     await expect(panels).toHaveCount(1);
     await expect(
       panel.getByRole("tab", { name: "첫 메모", exact: true }),
@@ -1773,7 +1781,7 @@ test("메모 목록 로딩 오류의 제목은 한 번만 보고하고 재시도
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const first = await memo(page, "첫 메모");
   await memo(page, "둘째 메모");
-  const path = `/api/teams/${teamId}/years/2026/memos`;
+  const path = `/api/teams/${teamId}/memos`;
   await page.route(`**${path}`, (route) =>
     route.fulfill({
       status: 503,

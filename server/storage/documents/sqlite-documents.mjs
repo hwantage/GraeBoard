@@ -19,6 +19,11 @@ import {
   hasDocumentContent,
 } from "../../../shared/documents/task-documents.js";
 import { retentionView } from "../../sync/node/visibility.mjs";
+import { teamMemoRows } from "../../documents/memo-storage.mjs";
+import {
+  teamMemoId,
+  teamMemoOwner,
+} from "../../../shared/documents/document-routes.js";
 import {
   getTaskDocument,
   listTaskDocuments,
@@ -215,7 +220,22 @@ export class SqliteDocumentRepository {
             updatedAt: null,
           },
         ];
-    } else if (context.table)
+    } else if (scope.allYears)
+      return teamMemoRows(
+        db,
+        context.teamId,
+        visible && context.visibility,
+      ).map((row) => ({
+        id: teamMemoId(row.year, row.id),
+        title: row.title,
+        revision: row.revision,
+        hasContent: row.has_content,
+        updatedAt: row.updated_at,
+        ...(content
+          ? { markdown: readDocumentVersion(db, row.version_id).markdown }
+          : {}),
+      }));
+    else if (context.table)
       documents = db
         .prepare(
           `SELECT id,title,revision,has_content AS hasContent,updated_at AS updatedAt${content ? ",version_id" : ""} FROM ${context.table} WHERE ${context.where} ORDER BY position,id`,
@@ -465,8 +485,11 @@ export class SqliteDocumentRepository {
         400,
         "일정 문서는 추가할 수 없습니다.",
       );
-      const documents = this.rows(context, { visible: false });
-      if (documents.some((doc) => doc.id === data.id))
+      const documents = this.rows(context, { visible: !!scope.allYears });
+      const requestedId = scope.allYears
+        ? teamMemoId(scope.year, data.id)
+        : data.id;
+      if (documents.some((doc) => doc.id === requestedId))
         return this.result(context);
       requireThat(
         documents.length < MAX_TASK_DOCUMENTS,
@@ -521,9 +544,9 @@ export class SqliteDocumentRepository {
       } else {
         const position = this.db
           .prepare(
-            `SELECT COALESCE(MAX(position),-1)+1 AS value FROM ${context.table} WHERE ${context.where}`,
+            `SELECT COALESCE(MAX(position),-1)+1 AS value FROM ${context.table} WHERE ${scope.allYears ? "team_id=?" : context.where}`,
           )
-          .get(...context.args).value;
+          .get(...(scope.allYears ? [context.teamId] : context.args)).value;
         const versionId = storeDocumentVersion(this.db, {
           teamId: context.teamId,
           documentId: `memo:${context.sheetCloneId || context.year}:${data.id}`,
@@ -666,13 +689,9 @@ export class SqliteDocumentRepository {
       context = this.access(user, scope, true);
       const documents = this.rows(context, { visible: false }),
         currentIds = documents.map((doc) => doc.id);
-      const hidden = new Set(
-        documents
-          .filter((doc) =>
-            context.visibility.hidden("document", [...context.prefix, doc.id]),
-          )
-          .map((doc) => doc.id),
-      );
+      const visible = this.rows(context);
+      const visibleIds = new Set(visible.map((doc) => doc.id));
+      const hidden = new Set(currentIds.filter((id) => !visibleIds.has(id)));
       const includeHidden = (values) => {
         const visible = [...values];
         return currentIds
@@ -685,7 +704,7 @@ export class SqliteDocumentRepository {
       const replay = requireDocumentOrder(
         currentIds,
         { ids, expectedIds },
-        this.rows(context),
+        visible,
       );
       if (!replay) {
         if (scope.kind === "sheetClone") {
@@ -697,6 +716,15 @@ export class SqliteDocumentRepository {
             ids.map((id) => byId.get(id)),
             user.id,
           );
+        } else if (scope.allYears) {
+          const put = this.db.prepare(
+            "UPDATE annual_memos SET position=? WHERE team_id=? AND year=? AND id=?",
+          );
+          ids.forEach((id, index) => {
+            if (hidden.has(id)) return;
+            const { year, documentId } = teamMemoOwner(id);
+            put.run(index, context.teamId, year, documentId);
+          });
         } else {
           const task = scope.kind === "task";
           const put = this.db.prepare(
@@ -726,7 +754,7 @@ export class SqliteDocumentRepository {
             user,
             context,
             "memo-reorder",
-            String(context.year),
+            scope.allYears ? context.teamId : String(context.year),
             { ids: currentIds },
             { ids },
           );

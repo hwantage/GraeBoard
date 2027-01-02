@@ -1,27 +1,34 @@
 import { forwardRef } from "react";
+import {
+  teamMemoId,
+  teamMemoOwner,
+} from "../../shared/documents/document-routes.js";
 import DocumentPanel, {
   type DocumentPanelHandle,
   type DocumentPanelProps,
 } from "./DocumentPanel";
 
-// Original memos belong to the team's year; a copy's memos to that copy only.
-type MemoOwner =
-  | { teamId: string; year: number; sheetCloneId?: string }
-  | { teamId: string; year?: undefined; sheetCloneId: string };
-export function annualMemoPath({ teamId, year, sheetCloneId }: MemoOwner) {
+type MemoOwner = { teamId: string; sheetCloneId?: string };
+export function annualMemoPath({ teamId, sheetCloneId }: MemoOwner) {
   return sheetCloneId
     ? `/sheet-clones/${sheetCloneId}/memos`
-    : `/teams/${teamId}/years/${year}/memos`;
+    : `/teams/${teamId}/memos`;
+}
+export function memoLink({ teamId, sheetCloneId }: MemoOwner, key: string) {
+  if (sheetCloneId)
+    return { kind: "sheet-clone-memo", sheetCloneId, id: key } as const;
+  const { year, documentId } = teamMemoOwner(key);
+  return { kind: "memo", teamId, year, id: documentId } as const;
 }
 // A memo's unsaved draft, shared by its card, browser tab and link page.
 export function annualMemoDraftKey({
   userId,
   teamId,
-  year,
   sheetCloneId,
   documentId,
 }: MemoOwner & { userId: string; documentId: string }) {
-  return `weekly-plan:memo:${userId}:${teamId}:${sheetCloneId || year}:${documentId}`;
+  // Original list IDs already contain the stored year, as existing drafts do.
+  return `weekly-plan:memo:${userId}:${teamId}:${sheetCloneId ? sheetCloneId + ":" : ""}${documentId}`;
 }
 type Props = {
   teamId: string;
@@ -42,21 +49,27 @@ export default forwardRef<DocumentPanelHandle, Props>(
         {...props}
         ref={ref}
         label="연간 업무 메모"
-        path={annualMemoPath({ teamId, year, sheetCloneId })}
+        path={annualMemoPath({ teamId, sheetCloneId })}
+        createDocumentId={
+          sheetCloneId ? undefined : () => teamMemoId(year, crypto.randomUUID())
+        }
+        bodyPath={
+          sheetCloneId
+            ? undefined
+            : (key) => {
+                const owner = teamMemoOwner(key);
+                return `/teams/${teamId}/years/${owner.year}/memos/${owner.documentId}`;
+              }
+        }
         draftKey={(documentId) =>
           annualMemoDraftKey({
             userId,
             teamId,
-            year,
             sheetCloneId,
             documentId,
           })
         }
-        documentLink={(id) =>
-          sheetCloneId
-            ? { kind: "sheet-clone-memo", sheetCloneId, id }
-            : { kind: "memo", teamId, year, id }
-        }
+        documentLink={(id) => memoLink({ teamId, sheetCloneId }, id)}
       />
     );
   },

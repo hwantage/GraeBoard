@@ -14,7 +14,7 @@ import CopyEmojiButton from "./CopyEmojiButton";
 import { useDocumentFullPage } from "./useDocumentFullPage";
 import { Button } from "../ui/Button";
 import type { DocumentPanelHandle } from "./DocumentPanel";
-import AnnualMemoDocumentPanel from "./AnnualMemoDocumentPanel";
+import AnnualMemoDocumentPanel, { memoLink } from "./AnnualMemoDocumentPanel";
 
 // The open accordion is a panel pinned under the table. A height the user
 // sets is kept per user and sheet; otherwise CSS gives it about a memo card's
@@ -52,19 +52,35 @@ export default forwardRef<
   },
   ref,
 ) {
-  const storageKey = `weekly-plan:memo-open:${userId}:${teamId}:${sheetCloneId || year}`;
+  const panelKey = (name: string, owner = sheetCloneId || "original") =>
+    `weekly-plan:memo-${name}:${userId}:${teamId}:${owner}`;
+  const preference = (name: string) =>
+    localStorage.getItem(panelKey(name)) ??
+    (!sheetCloneId ? localStorage.getItem(panelKey(name, String(year))) : null);
+  // Carry over an existing per-year choice before navigation remounts the grid.
+  useLayoutEffect(() => {
+    if (sheetCloneId || onClose) return;
+    try {
+      for (const name of ["open", "height"]) {
+        if (localStorage.getItem(panelKey(name)) !== null) continue;
+        const legacy = localStorage.getItem(panelKey(name, String(year)));
+        if (legacy !== null) localStorage.setItem(panelKey(name), legacy);
+      }
+    } catch {
+      // The accordion still works when storage is unavailable.
+    }
+  }, [userId, teamId, sheetCloneId, year, onClose]);
   const [opened, setOpened] = useState(() => {
     if (onClose) return true;
     try {
-      return localStorage.getItem(storageKey) === "true";
+      return preference("open") === "true";
     } catch {
       return false;
     }
   });
-  const heightKey = `weekly-plan:memo-height:${userId}:${teamId}:${sheetCloneId || year}`;
   const [height, setHeight] = useState<number | null>(() => {
     try {
-      const saved = Number(localStorage.getItem(heightKey));
+      const saved = Number(preference("height"));
       return saved >= MIN_HEIGHT ? saved : null;
     } catch {
       return null;
@@ -178,7 +194,7 @@ export default forwardRef<
     setHeight(next);
     if (save && next !== null) {
       try {
-        localStorage.setItem(heightKey, String(next));
+        localStorage.setItem(panelKey("height"), String(next));
       } catch {
         /* retain this session's height */
       }
@@ -187,7 +203,7 @@ export default forwardRef<
   function rememberOpened(next: boolean) {
     setOpened(next);
     try {
-      localStorage.setItem(storageKey, String(next));
+      localStorage.setItem(panelKey("open"), String(next));
     } catch {
       // Keep the accordion usable when browser storage is unavailable.
     }
@@ -310,13 +326,7 @@ export default forwardRef<
             <DocumentFullPageButton
               link={
                 selectedDocument
-                  ? sheetCloneId
-                    ? {
-                        kind: "sheet-clone-memo",
-                        sheetCloneId,
-                        id: selectedDocument,
-                      }
-                    : { kind: "memo", teamId, year, id: selectedDocument }
+                  ? memoLink({ teamId, sheetCloneId }, selectedDocument)
                   : undefined
               }
               onNewTab={() => panel.current?.flush() ?? Promise.resolve(true)}

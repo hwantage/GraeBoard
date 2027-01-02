@@ -243,16 +243,12 @@ export class SqliteTransferRepository {
         : withTaskDocuments(db, tasks),
       sheetCloneRow?.id,
     );
-    const memos = visibility.documents(
-      memoContents(db, {
-        sheetCloneId: sheetCloneRow?.id,
-        teamId: d.teamId,
-        year: d.year,
-      }),
-      sheetCloneRow
-        ? ["sheetCloneMemo", sheetCloneRow.id]
-        : ["annual", String(d.year)],
-    );
+    const memos = sheetCloneRow
+      ? visibility.documents(
+          memoContents(db, { sheetCloneId: sheetCloneRow.id }),
+          ["sheetCloneMemo", sheetCloneRow.id],
+        )
+      : memoContents(db, { teamId: d.teamId, visibility });
     for (const saved of sheetClones) {
       const original = db
         .prepare("SELECT id FROM sheet_clones WHERE team_id=? AND name=?")

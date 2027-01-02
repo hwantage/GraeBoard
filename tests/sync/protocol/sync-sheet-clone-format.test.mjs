@@ -89,7 +89,7 @@ test("사본 저장의 동기화 명령은 저장 BLOB과 같은 공유 사전 �
     Buffer.byteLength(JSON.stringify(readFormatting(f.db, f.teamId))) >
       80 * 1024,
   );
-  const year = new Date().getFullYear();
+  const year = 2026; // performanceFixture seeds the tasks and weeks in 2026.
   const response = await post(f, "/api/sheet-clones", {
     teamId: f.teamId,
     year,

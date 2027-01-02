@@ -81,7 +81,8 @@ function touches(scope, { entity, key }) {
     case "documents":
       return (
         (entity === "document" &&
-          key.length === scope.prefix.length + 1 &&
+          key.length ===
+            (scope.prefix[0] === "annual" ? 3 : scope.prefix.length + 1) &&
           startsWith(key, scope.prefix)) ||
         (!!scope.parent &&
           entity === scope.parent[0] &&

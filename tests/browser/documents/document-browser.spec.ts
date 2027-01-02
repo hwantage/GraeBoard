@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { startBoardYear } from "../support/annual-period";
 import { mkdirSync } from "node:fs";
 import { unpack } from "../../../shared/formatting/compact.js";
 import { defaultView } from "../../../shared/domain.js";
@@ -83,6 +84,7 @@ test.beforeEach(async ({ page }) => {
     password: "1234",
   });
   const boot = await get(page, "/bootstrap");
+  await startBoardYear(page, boot.user.id, 2026);
   teamId = (
     await send(page, "/admin/teams", {
       name: `문서 탐색 검증 ${randomUUID().slice(0, 5)}`,
@@ -1383,6 +1385,10 @@ test("원본 목록 맨 아래의 꼬리 메모는 검색과 관계없이 남고
   await memoButton.click();
   await expect(memoRich(page)).toContainText("작업 문서로 이동하기 전에");
   await expect(memoButton).toHaveAttribute("aria-current", "true");
+  await page.getByLabel("문서 브라우저 연도").selectOption("2027");
+  await expect(page.getByLabel("문서 브라우저 연도")).toHaveValue("2027");
+  await expect(memoButton).toHaveAttribute("aria-current", "true");
+  await expect(memoRich(page)).toContainText("작업 문서로 이동하기 전에");
   await page.getByRole("button", { name: "연간 업무로 돌아가기" }).click();
   const memos = page.getByRole("region", { name: "연간 업무 메모 목록" });
   await memos
@@ -1612,6 +1618,7 @@ test("열람자는 꼬리 메모를 읽기만 하고 빈 사본에는 추가 버
     username,
     password: "local-test-only-password",
   });
+  await startBoardYear(page, (await get(page, "/bootstrap")).user.id, 2026);
   await page.reload();
   await openBrowser(page);
   await memoItem(page)
@@ -1697,7 +1704,7 @@ test("꼬리 메모는 불러오는 중·실패 후 다시 시도를 표시하�
   const held = new Promise<void>((resolve) => (release = resolve));
   const memoRequests: string[] = [];
   await page.route(
-    (url) => url.pathname === `/api${memoBase}`,
+    (url) => url.pathname === `/api/teams/${teamId}/memos`,
     async (route) => {
       memoRequests.push(route.request().url());
       if (memoRequests.length === 1)
@@ -1755,7 +1762,7 @@ test("꼬리 메모 패널이 목록을 불러오는 중에 고른 메모는 불
   const held = new Promise<void>((resolve) => (release = resolve));
   // Hold only the panel's own list; the tree's preview list answers at once.
   await page.route(
-    (url) => url.pathname === `/api${memoBase}` && !url.search,
+    (url) => url.pathname === `/api/teams/${teamId}/memos` && !url.search,
     async (route) => {
       await held;
       await route.continue();

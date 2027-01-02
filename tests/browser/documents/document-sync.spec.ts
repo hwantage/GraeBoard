@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { startBoardYear } from "../support/annual-period";
 import { randomUUID } from "node:crypto";
 import { restartableServer } from "../support/restart-server";
 import { unpack } from "../../../shared/formatting/compact.js";
@@ -96,6 +97,11 @@ for (const kind of ["task", "sheet-clone-task", "memo", "sheet-clone-memo"]) {
         await expect(tab).toHaveAttribute("aria-selected", "true");
       }
       async function open(p: Page) {
+        await startBoardYear(
+          p,
+          (await request(p, "/bootstrap")).user.id,
+          kind === "memo" && p === peer ? 2027 : 2026,
+        );
         await p.goto("/");
         await p.getByLabel("팀 선택").selectOption(team.id);
         if (sheetCloneId) await selectSheetClone(p);
@@ -236,6 +242,18 @@ for (const kind of ["task", "sheet-clone-task", "memo", "sheet-clone-memo"]) {
       await expect(
         peer.getByRole("textbox", { name: `${label} 리치 편집`, exact: true }),
       ).toContainText("추가 문단");
+      if (kind === "memo") {
+        await expect(peer.locator(".year-control .year-value")).toHaveText(
+          "2027",
+        );
+        await request(page, `/teams/${team.id}/years/2025/memos`, "POST", {
+          id: randomUUID(),
+          title: "다른 연도에서 추가",
+        });
+        await expect(
+          peer.getByRole("tab", { name: "다른 연도에서 추가" }),
+        ).toBeVisible();
+      }
       expect(saves.length).toBeGreaterThan(0);
       expect(
         saves.filter((path) =>
@@ -417,6 +435,7 @@ for (const sheetClone of [false, true]) {
       password: "1234",
     });
     const boot = await request(page, "/bootstrap");
+    await startBoardYear(page, boot.user.id, 2026);
     const team = await request(page, "/admin/teams", "POST", {
       name: `메모 동시 표시 ${randomUUID().slice(0, 8)}`,
       members: [{ userId: boot.user.id, role: "lead" }],

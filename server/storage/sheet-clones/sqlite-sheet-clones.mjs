@@ -196,19 +196,8 @@ export class SqliteSheetCloneRepository {
         sheetCloneId,
         sourceId: source?.id,
         teamId: d.teamId,
-        year: d.year,
         actorId: user.id,
-        ...(visibility.active
-          ? {
-              visibleDocument: (documentId) =>
-                !visibility.hidden(
-                  "document",
-                  source
-                    ? ["sheetCloneMemo", source.id, documentId]
-                    : ["annual", String(d.year), documentId],
-                ),
-            }
-          : {}),
+        visibility,
       });
       audit(db, user.id, d.teamId, "sheet-clone", sheetCloneId, undefined, {
         name: d.name,

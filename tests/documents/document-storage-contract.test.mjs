@@ -298,15 +298,44 @@ async function linkContract({ f, service, links, outsiderLinks, slides }) {
 async function retentionContract({ f, service, counts, exclude }) {
   const owner = { kind: "annual", teamId: f.teamId, year: 2026 },
     scope = { ...owner, documentId: randomUUID() };
+  const list = { kind: "annual", teamId: f.teamId, allYears: true };
+  const first = `2026:${scope.documentId}`,
+    next = `2027:${scope.documentId}`;
   await service.create(owner, { id: scope.documentId });
   const initial = await service.read(scope),
     saved = await service.save(
       scope,
       saveRequest("Retained original", initial.revision),
     );
+  // Legacy UUIDs can repeat across years. Combined commands must still
+  // identify exactly one memo, even after a reorder and a retry.
+  const added = await service.create(list, { id: next, title: "Next" });
+  const ids = added.documents.map((doc) => doc.id);
+  assert.ok(ids.includes(first));
+  assert.equal(ids.at(-1), next);
+  assert.deepEqual(
+    (await service.create(list, { id: next })).documents,
+    added.documents,
+  );
+  const order = { expectedIds: ids, ids: [...ids].reverse() };
+  for (let retry = 0; retry < 2; retry++)
+    assert.deepEqual(
+      (await service.reorder(list, order)).documents.map((doc) => doc.id),
+      order.ids,
+    );
+  const preview = (await service.list(list, { preview: true })).documents;
+  assert.equal(
+    preview.find((doc) => doc.id === first).preview,
+    "Retained original",
+  );
+  assert.equal(preview.find((doc) => doc.id === next).preview, "");
   await exclude(true);
   const before = await counts();
   assert.deepEqual((await service.list(owner)).documents, []);
+  assert.deepEqual(
+    (await service.list(list)).documents.map((doc) => doc.id),
+    [next],
+  );
   for (const work of [
     () => service.read(scope),
     () => service.save(scope, saveRequest("hidden overwrite", saved.revision)),
@@ -339,6 +368,21 @@ async function retentionContract({ f, service, counts, exclude }) {
   );
   await exclude(false);
   assert.equal((await service.read(scope)).markdown, "Retained original");
+  const other = { ...scope, year: 2027, allYears: true };
+  const renamed = await service.rename(other, {
+    expectedTitle: "Next",
+    title: "Renamed",
+  });
+  assert.equal(
+    renamed.documents.find((doc) => doc.id === next).title,
+    "Renamed",
+  );
+  const removed = await service.remove(other, {
+    expectedRevision: (await service.read(other)).revision,
+  });
+  assert.ok(removed.documents.some((doc) => doc.id === first));
+  assert.ok(!removed.documents.some((doc) => doc.id === next));
+  await rejected(() => service.reorder(list, order), 409);
 }
 
 test("M6 shared document contract on SQLite retains synchronous commands, all document scopes and atomic rollback", async (t) => {

@@ -1,3 +1,11 @@
+// A memo's UUID is unique within its stored year. Qualify it only in the
+// team's combined list, leaving document URLs and sync keys intact.
+export const teamMemoId = (year, id) => `${year}:${id}`;
+export function teamMemoOwner(key) {
+  const match = /^(\d{4}):([^:]+)$/.exec(key);
+  return { year: Number(match?.[1]), documentId: match?.[2] || "" };
+}
+
 // HTTP path translation only. Authorization and storage belong to repositories.
 export function documentRouteScope(path) {
   let m;
@@ -35,6 +43,17 @@ export function documentRouteScope(path) {
       teamId: m[1],
       year: Number(m[2]),
       ...(m[3] ? { documentId: m[3] } : {}),
+    };
+  if ((m = /^\/teams\/([^/]+)\/memos(?:\/([^/]+))?$/.exec(path)))
+    return {
+      kind: "annual",
+      teamId: m[1],
+      allYears: true,
+      ...(m[2] === "reorder"
+        ? { documentId: m[2] }
+        : m[2]
+          ? teamMemoOwner(m[2])
+          : {}),
     };
   if ((m = /^\/sheet-clones\/([^/]+)\/memos(?:\/([^/]+))?$/.exec(path)))
     return {

@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  teamMemoId,
+  teamMemoOwner,
+} from "../../../shared/documents/document-routes.js";
+import {
   MAX_TASK_DOCUMENTS,
   DEFAULT_DOCUMENT_TITLE,
   MAX_DOCUMENT_TITLE_LENGTH,
@@ -112,6 +116,19 @@ export function byDocumentPosition(a, b) {
     a.key.at(-1).localeCompare(b.key.at(-1))
   );
 }
+// Match SQLite's position, year, id order and respect each stored year's
+// retention, even when the selected sheet belongs to a different year.
+export async function teamMemoRows(s) {
+  const years = await excludedYears(s);
+  return (await s.listChildren("document", ["annual"]))
+    .filter((row) => row.key.length === 3 && !years.has(Number(row.key[1])))
+    .sort(
+      (a, b) =>
+        a.payload.position - b.payload.position ||
+        Number(a.key[1]) - Number(b.key[1]) ||
+        byDocumentPosition(a, b),
+    );
+}
 // One owner's list from its live rows. A task or sheetClone task that never had a
 // document shows the empty main document; `used` says whether a deleted one
 // exists and is asked only when no live row does.
@@ -136,18 +153,27 @@ async function listView(rows, kind, used, content) {
         ...(content ? { markdown: "" } : {}),
       },
     ];
-  return rows.map((r) => ({
-    id: r.key.at(-1),
+  return rows.map((row) => documentInfo(row, content));
+}
+function documentInfo(r, content, id = r.key.at(-1)) {
+  return {
+    id,
     title: r.payload.title,
     revision: r.revision,
     hasContent: hasDocumentContent(r.payload.markdown),
     updatedAt: stamp(r),
     ...(content ? { markdown: r.payload.markdown } : {}),
-  }));
+  };
 }
 // Reads only the owner's rows by key prefix, as SQLite reads one owner's table
 // rows, instead of every document of the team.
 export async function documentList(s, scope, { content = false } = {}) {
+  if (scope.allYears) {
+    const rows = await teamMemoRows(s);
+    return rows.map((row) =>
+      documentInfo(row, content, teamMemoId(row.key[1], row.key[2])),
+    );
+  }
   if (await annualHidden(s, scope)) return [];
   const rows = (await s.listChildren("document", scope.prefix)).filter((r) =>
     matching(r, scope.prefix),
@@ -266,7 +292,11 @@ export class PostgresDocumentRepository {
       await ctx.team(target.teamId, { write });
       return {
         teamId: target.teamId,
-        prefix: ["annual", String(target.year)],
+        prefix:
+          target.year === undefined
+            ? ["annual"]
+            : ["annual", String(target.year)],
+        allYears: target.allYears,
         documentId,
         kind,
       };
@@ -444,9 +474,11 @@ export class PostgresDocumentRepository {
           );
           const docs = await documentList(s, scope),
             allDocs = (await s.list("document", { deleted: true })).filter(
-              (r) => matching(r, prefix),
+              (r) =>
+                scope.allYears ? r.key[0] === "annual" : matching(r, prefix),
             );
-          if (docs.some((d) => d.id === id)) return result(s, scope);
+          const requestedId = scope.allYears ? teamMemoId(prefix[1], id) : id;
+          if (docs.some((d) => d.id === requestedId)) return result(s, scope);
           assert(
             docs.length < MAX_TASK_DOCUMENTS,
             400,
@@ -495,6 +527,18 @@ export class PostgresDocumentRepository {
           const docs = await documentList(s, scope),
             ids = docs.map((d) => d.id);
           if (requireDocumentOrder(ids, body, docs)) return result(s, scope);
+          if (scope.allYears) {
+            for (const [position, id] of body.ids.entries()) {
+              const { year, documentId } = teamMemoOwner(id);
+              const old = await s.get("document", [
+                "annual",
+                String(year),
+                documentId,
+              ]);
+              await s.put("document", old.key, { ...old.payload, position });
+            }
+            return result(s, scope);
+          }
           const full = (await s.list("document", { deleted: true }))
               .filter((row) => matching(row, prefix))
               .sort(byDocumentPosition),
